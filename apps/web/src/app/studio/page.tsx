@@ -106,6 +106,43 @@ function sanitizeFileName(value: string, fallback: string): string {
   return cleaned || fallback;
 }
 
+const YOUTUBE_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
+const YOUTUBE_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtu.be",
+  "www.youtu.be",
+]);
+
+/**
+ * Reads the 11-character video id from a pasted link so the studio can look up
+ * an already cached audio file before asking the desktop shell to download again.
+ * The main process re-validates every URL; this helper only drives cache lookup.
+ */
+function extractYouTubeVideoId(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (!YOUTUBE_HOSTS.has(host)) return null;
+    let videoId: string | null = null;
+    if (host === "youtu.be" || host === "www.youtu.be") {
+      videoId = parsed.pathname.split("/").filter(Boolean)[0] ?? null;
+    } else if (parsed.pathname === "/watch") {
+      videoId = parsed.searchParams.get("v");
+    } else {
+      const parts = parsed.pathname.split("/").filter(Boolean);
+      if ((parts[0] === "shorts" || parts[0] === "live" || parts[0] === "embed") && parts[1]) {
+        videoId = parts[1];
+      }
+    }
+    return videoId && YOUTUBE_ID_PATTERN.test(videoId) ? videoId : null;
+  } catch {
+    return null;
+  }
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Unexpected error";
 }
@@ -808,9 +845,18 @@ function ChartStudio() {
                   ? ` ${merged.skipped} hit${merged.skipped === 1 ? "" : "s"} skipped on the same pad within ${Math.round(MIN_SAME_PAD_GAP_SEC * 1000)} ms.`
                   : "";
               appliedSummary = ` Placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote}`;
+              let savedNote = "";
+              try {
+                storage.saveCustomChart(merged.chart);
+                setSavedCharts(storage.getCustomCharts());
+                setIsSaved(true);
+                savedNote = " Saved to this browser, so importing this link again reopens it instantly.";
+              } catch {
+                savedNote = " Press Save to browser to keep it.";
+              }
               setMessage({
                 tone: "success",
-                text: `Auto-chart placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote} Review the hits, fix pad labels if needed, then save and open in Play.`,
+                text: `Auto-chart placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote}${savedNote} Review the hits and fix pad labels if needed, then open in Play.`,
               });
             }
           }
@@ -851,7 +897,7 @@ function ChartStudio() {
       };
       worker.postMessage(request, [slice.buffer as ArrayBuffer]);
     },
-    [acBpmText, acMinGap, acSensitivity, acSteps, resetAnalysis],
+    [acBpmText, acMinGap, acSensitivity, acSteps, resetAnalysis, storage],
   );
 
   const handleRunAnalysis = useCallback(() => {
@@ -881,28 +927,101 @@ function ChartStudio() {
     }
     setYoutubeBusy(true);
     setYoutubeError(null);
-    setYoutubeStatus("Fetching the audio track with the local yt-dlp helper…");
     try {
-      const response = await desktopBridge.importYouTube(rawUrl);
-      if (!response.ok) throw new Error(response.error);
-      const payload = response.data;
-      if (!(payload.data instanceof ArrayBuffer) || payload.data.byteLength === 0) {
-        throw new Error("The YouTube import returned no audio data.");
+      const videoId = extractYouTubeVideoId(rawUrl);
+      const chartId = videoId ? `yt-${videoId}` : null;
+
+      // 1. Saved chart for this video: open it from local storage, no network at all.
+      if (chartId) {
+        const saved = storage.getCustomCharts().find((item) => item.id === chartId);
+        if (saved) {
+          const normalised = normalizeChart(saved);
+          setYoutubeStatus("Already downloaded earlier. Opening the saved chart…");
+          pendingAutoApplyRef.current = false;
+          resetAnalysis();
+          monoRef.current = null;
+          setAudioInfo(null);
+          chartRef.current = normalised;
+          setChart(normalised);
+          setIsSaved(true);
+          const stored = await loadChartAudio(chartId);
+          if (stored) {
+            try {
+              const decoded = await decodeLocalAudio(stored.blob, stored.name);
+              if (chartRef.current.id === chartId) {
+                monoRef.current = decoded.mono;
+                setAudioInfo(decoded.audio);
+              }
+              setMessage({
+                tone: "success",
+                text: `“${normalised.title}” is already downloaded. Reopened the saved chart (${normalised.notes.length} notes) with its cached audio — nothing was fetched again.`,
+              });
+            } catch (decodeError) {
+              setMessage({
+                tone: "info",
+                text: `“${normalised.title}” was already imported. Reopened the saved chart, but the cached audio could not be decoded (${errorMessage(decodeError)}).`,
+              });
+            }
+          } else {
+            setMessage({
+              tone: "info",
+              text: `“${normalised.title}” was already imported. Reopened the saved chart (${normalised.notes.length} notes); the audio cache entry is missing, so press Import & chart again to fetch the audio once.`,
+            });
+          }
+          return;
+        }
       }
-      if (payload.data.byteLength > MAX_AUDIO_BYTES) {
-        throw new Error("The imported audio is larger than the 200 MB studio limit.");
+
+      // 2. Cached audio without a saved chart: reuse the cache, skip yt-dlp entirely.
+      let reusedCache = false;
+      let audioBlob: Blob | null = null;
+      let audioName = "";
+      let sourceTitle = "";
+      let sourceArtist = "";
+      let resolvedVideoId = videoId ?? "";
+      if (chartId) {
+        const stored = await loadChartAudio(chartId);
+        if (stored) {
+          reusedCache = true;
+          audioBlob = stored.blob;
+          audioName = stored.name;
+          sourceTitle = stored.name.replace(/\.[a-z0-9]{2,5}$/i, "");
+          sourceArtist = "YouTube";
+        }
       }
-      setYoutubeStatus(`Fetched “${payload.title}”. Decoding audio locally…`);
-      const safeTitle = sanitizeFileName(payload.title, `youtube-${payload.videoId}`);
-      const file = new File([payload.data], `${safeTitle}.${payload.ext}`, { type: payload.mime });
-      const { audio, mono } = await decodeLocalAudio(file, `${safeTitle}.${payload.ext}`);
+
+      if (!audioBlob) {
+        setYoutubeStatus("Fetching the audio track with the local yt-dlp helper…");
+        const response = await desktopBridge.importYouTube(rawUrl);
+        if (!response.ok) throw new Error(response.error);
+        const payload = response.data;
+        if (!(payload.data instanceof ArrayBuffer) || payload.data.byteLength === 0) {
+          throw new Error("The YouTube import returned no audio data.");
+        }
+        if (payload.data.byteLength > MAX_AUDIO_BYTES) {
+          throw new Error("The imported audio is larger than the 200 MB studio limit.");
+        }
+        resolvedVideoId = payload.videoId;
+        sourceTitle = payload.title;
+        sourceArtist = payload.artist;
+        const safeTitle = sanitizeFileName(payload.title, `youtube-${payload.videoId}`);
+        audioName = `${safeTitle}.${payload.ext}`;
+        audioBlob = new File([payload.data], audioName, { type: payload.mime });
+      }
+
+      setYoutubeStatus(
+        reusedCache
+          ? `Audio already cached. Decoding “${audioName}” locally…`
+          : `Fetched “${sourceTitle}”. Decoding audio locally…`,
+      );
+      const { audio, mono } = await decodeLocalAudio(audioBlob, audioName);
       const durationSec = Math.round(audio.durationSec * 1000) / 1000;
       const base = chartRef.current;
       const candidate: VeloKitChart = {
         ...base,
-        id: `yt-${payload.videoId}`,
-        title: (payload.title || safeTitle).slice(0, 160),
-        artist: (payload.artist || "YouTube").slice(0, 160),
+        id: `yt-${resolvedVideoId || Date.now().toString(36)}`,
+        title: (sourceTitle || audioName).slice(0, 160),
+        artist: (sourceArtist || "YouTube").slice(0, 160),
         license: "YouTube import for personal practice",
         audio: {
           mode: "local",
@@ -920,22 +1039,18 @@ function ChartStudio() {
       setAudioInfo(audio);
       setChart(validated.chart);
       setIsSaved(false);
-      pendingAutoApplyRef.current = true;
       resetAnalysis();
-      const cached = await saveChartAudio(validated.chart.id, file, {
-        name: `${safeTitle}.${payload.ext}`,
-      });
+      if (!reusedCache && audioBlob instanceof File) {
+        await saveChartAudio(validated.chart.id, audioBlob, { name: audioName });
+      }
       setMessage({
         tone: "info",
-        text: `Imported “${payload.title}” from YouTube: ${durationSec.toFixed(1)} s, ${audio.sampleRate} Hz. ${
-          cached ? "Audio cached on this machine for Play." : "Audio is loaded for this session only."
-        } Running auto-chart…`,
+        text: reusedCache
+          ? `Reusing cached audio for “${sourceTitle || audioName}” (${durationSec.toFixed(1)} s) — no download needed. Running auto-chart…`
+          : `Imported “${sourceTitle}” from YouTube: ${durationSec.toFixed(1)} s, ${audio.sampleRate} Hz. Audio cached on this machine for Play. Running auto-chart…`,
       });
       setYoutubeStatus("Detecting onsets in the auto-chart worker…");
-      startAnalysis(
-        { mono, sampleRate: audio.sampleRate, durationSec: audio.durationSec },
-        true,
-      );
+      startAnalysis({ mono, sampleRate: audio.sampleRate, durationSec: audio.durationSec }, true);
     } catch (error) {
       pendingAutoApplyRef.current = false;
       setYoutubeError(errorMessage(error));
@@ -943,7 +1058,7 @@ function ChartStudio() {
       setYoutubeBusy(false);
       setYoutubeStatus(null);
     }
-  }, [desktopBridge, youtubeBusy, youtubeUrl, resetAnalysis, startAnalysis]);
+  }, [desktopBridge, youtubeBusy, youtubeUrl, resetAnalysis, startAnalysis, storage]);
 
   const handleCancelAnalysis = useCallback(() => {
     pendingAutoApplyRef.current = false;

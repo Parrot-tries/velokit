@@ -9,7 +9,7 @@ audio files, Standard MIDI files or `.velokit.json` charts, start immediately wi
 grooves synthesized in real time, or paste a YouTube link in the desktop app to fetch its audio on
 your machine, cache it and run the auto-chart worker.
 
-- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.1.0)
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.1.1)
 - **Windows installer:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe>
 - **Portable exe:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Portable.exe>
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
@@ -32,8 +32,9 @@ flags) and bundles `yt-dlp.exe` for YouTube audio import.
 5. Go to **Studio**, paste a public `youtube.com/watch?v=…` or `youtu.be/…` link and press
    **Import & chart**. VeloKit downloads the best audio track with yt-dlp (videos up to 15 minutes
    and 120 MB), decodes it locally, caches it in IndexedDB for Play and runs the auto-chart worker,
-   placing the detected hits on the timeline. Review the hits, fix pad labels, press **Save to
-   browser**, then **Open in Play**.
+   placing the detected hits on the timeline and saving the chart. Review the hits, fix pad
+   labels, then press **Open in Play**. Pasting the same link again reopens the saved chart and
+   cached audio without downloading anything.
 6. Internet access is needed only for the YouTube import itself. Playback uses the pre-decoded
    AudioBuffer, so no network latency is in the hit path.
 

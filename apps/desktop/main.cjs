@@ -23,6 +23,12 @@ const SERVER_START_TIMEOUT_MS = 45_000;
 const YTDLP_TIMEOUT_MS = 4 * 60 * 1000;
 const STDERR_LIMIT = 64 * 1024;
 
+// Tests and side-by-side runs can point the single-instance lock and caches at
+// a scratch profile so they never collide with an installed VeloKit window.
+if (process.env.VELOKIT_USER_DATA) {
+  app.setPath("userData", process.env.VELOKIT_USER_DATA);
+}
+
 let mainWindow = null;
 let serverChild = null;
 let serverPort = null;
@@ -113,6 +119,11 @@ async function startLocalServer() {
   if (!serverScript) {
     throw new Error(
       `The bundled app runtime was not found under ${runtime}. Run "pnpm --filter @velokit/desktop prepare-runtime" after building the web app.`,
+    );
+  }
+  if (!existsSync(path.join(runtime, "vendor", "next"))) {
+    throw new Error(
+      `The bundled app runtime under ${runtime} is incomplete (missing vendor/next). Reinstall VeloKit from https://github.com/Parrot-tries/velokit/releases/latest or run "pnpm --filter @velokit/desktop dist" to rebuild it.`,
     );
   }
 

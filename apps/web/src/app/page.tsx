@@ -1,11 +1,11 @@
-import Link from "next/link";
+﻿import Link from "next/link";
 import {
   STARTER_GROOVES,
   STARTER_GROOVE_BLURBS,
   countBars,
 } from "@velokit/chart-schema";
 
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.1.1";
 const REPO_URL = "https://github.com/Parrot-tries/velokit";
 const RELEASES_URL = `${REPO_URL}/releases`;
 const DOCS_URL = `${REPO_URL}/tree/main/docs`;
@@ -29,13 +29,13 @@ const DOWNLOAD_STEPS = [
     step: "03",
     title: "Open Studio and paste a YouTube link",
     body:
-      "Use a public youtube.com/watch?v=… or youtu.be/… link, then press Import & chart. The app fetches the audio on this machine with yt-dlp, decodes it, caches it and starts the auto-chart worker.",
+      "Use a public youtube.com/watch?v=â€¦ or youtu.be/â€¦ link, then press Import & chart. The app fetches the audio on this machine with yt-dlp, decodes it, caches it and starts the auto-chart worker.",
   },
   {
     step: "04",
-    title: "Review the hits, save, practice",
+    title: "Review the hits, open in Play",
     body:
-      "Fix any pad labels on the timeline, press Save to browser, then Open in Play. The audio preloads from the local cache, so there is no second upload.",
+      "Fix any pad labels on the timeline, then press Open in Play. The chart is saved automatically and the audio preloads from the local cache, so there is no second upload. Pasting the same link again reopens the saved chart with no download.",
   },
   {
     step: "05",
@@ -259,7 +259,7 @@ function HeroHighway() {
         letterSpacing="0.08em"
         fill="#f2b23e"
       >
-        PERFECT −4 ms
+        PERFECT âˆ’4 ms
       </text>
 
       <rect x="0" y="304" width="560" height="32" fill="#12100c" />
@@ -272,7 +272,7 @@ function HeroHighway() {
         letterSpacing="0.1em"
         fill="#f1ecdf"
       >
-        FALLING-NOTE HIGHWAY · 10 LANES
+        FALLING-NOTE HIGHWAY Â· 10 LANES
       </text>
       <text
         x="548"
@@ -284,7 +284,7 @@ function HeroHighway() {
         letterSpacing="0.1em"
         fill="#f2b23e"
       >
-        BAR 5 · 92 BPM · 4/4
+        BAR 5 Â· 92 BPM Â· 4/4
       </text>
     </svg>
   );
@@ -295,13 +295,13 @@ export default function LandingPage() {
     <div className="landing">
       <div className="lp-wrap">
         <div className="lp-rail">
-          <span>VeloKit — open-source drum practice studio</span>
-          <span>Next.js 16 · Rust DSP · Web Audio · Web MIDI</span>
+          <span>VeloKit â€” open-source drum practice studio</span>
+          <span>Next.js 16 Â· Rust DSP Â· Web Audio Â· Web MIDI</span>
         </div>
 
         <section className="hero" aria-labelledby="hero-title">
           <div className="hero-copy">
-            <span className="lp-stamp">Open source · MIT license · v{APP_VERSION}</span>
+            <span className="lp-stamp">Open source Â· MIT license Â· v{APP_VERSION}</span>
             <h1 id="hero-title" className="hero-title">
               Learn drums on a <em>falling-note highway</em> built for real practice.
             </h1>
@@ -336,7 +336,7 @@ export default function LandingPage() {
                 <span>kick to ride</span>
               </div>
               <div className="hero-stat">
-                <strong>±35 ms</strong>
+                <strong>Â±35 ms</strong>
                 <span>perfect window</span>
               </div>
               <div className="hero-stat">
@@ -352,8 +352,8 @@ export default function LandingPage() {
 
           <div className="hero-visual">
             <div className="figure-head">
-              <span>Fig. 01 — Practice highway</span>
-              <span>Pocket Backbeat · 92 BPM</span>
+              <span>Fig. 01 â€” Practice highway</span>
+              <span>Pocket Backbeat Â· 92 BPM</span>
             </div>
             <HeroHighway />
             <ul className="pad-ledger" aria-label="Default keyboard mapping for the ten pads">
@@ -372,7 +372,7 @@ export default function LandingPage() {
       <section className="landing-section" id="download" aria-labelledby="download-title">
         <div className="lp-wrap">
           <div className="section-head">
-            <span className="eyebrow">Windows desktop app · v{APP_VERSION}</span>
+            <span className="eyebrow">Windows desktop app Â· v{APP_VERSION}</span>
             <h2 id="download-title">Install it, paste a YouTube link, get a chart</h2>
             <p>
               The Windows app wraps the same Studio in a desktop window, serves it from 127.0.0.1
@@ -384,7 +384,7 @@ export default function LandingPage() {
             <div className="dl-panel">
               <div className="repo-panel-head">
                 <span>Download</span>
-                <span>Windows 10/11 · x64</span>
+                <span>Windows 10/11 Â· x64</span>
               </div>
               <div className="dl-body">
                 <a
@@ -412,7 +412,7 @@ export default function LandingPage() {
                     <strong>Portable</strong> one exe, no install step, same app and local server
                   </li>
                   <li>
-                    <strong>Unsigned build</strong> SmartScreen may say “Windows protected your PC”:
+                    <strong>Unsigned build</strong> SmartScreen may say â€œWindows protected your PCâ€:
                     More info, then Run anyway
                   </li>
                   <li>
@@ -468,7 +468,7 @@ export default function LandingPage() {
                 <h3>{item.title}</h3>
                 <p>{item.body}</p>
                 <Link href={item.href} className="text-link">
-                  {item.linkLabel} →
+                  {item.linkLabel} â†’
                 </Link>
               </article>
             ))}
@@ -498,7 +498,7 @@ export default function LandingPage() {
                     <span className={`difficulty-pill diff-${groove.difficulty}`}>
                       {groove.difficulty}
                     </span>
-                    <span className="groove-tempo">{groove.tempo.bpm} BPM · 4/4</span>
+                    <span className="groove-tempo">{groove.tempo.bpm} BPM Â· 4/4</span>
                   </div>
                   <h3>{groove.title}</h3>
                   <p className="groove-blurb">{blurb}</p>
@@ -566,7 +566,7 @@ export default function LandingPage() {
             <div className="repo-panel">
               <div className="repo-panel-head">
                 <span>Build and verify</span>
-                <span>Node 22+ · Rust 1.75+</span>
+                <span>Node 22+ Â· Rust 1.75+</span>
               </div>
               <pre className="repo-code">{BUILD_COMMANDS}</pre>
               <ul className="repo-facts" aria-label="Verified checks">
@@ -583,13 +583,13 @@ export default function LandingPage() {
               Download VeloKit-Setup.exe
             </a>
             <a href={REPO_URL} className="btn btn-chip btn-lg" target="_blank" rel="noopener">
-              GitHub repository ↗
+              GitHub repository â†—
             </a>
             <a href={RELEASES_URL} className="btn btn-chip btn-lg" target="_blank" rel="noopener">
-              Release notes ↗
+              Release notes â†—
             </a>
             <a href={DOCS_URL} className="btn btn-ghost btn-lg" target="_blank" rel="noopener">
-              Read the docs ↗
+              Read the docs â†—
             </a>
           </div>
         </div>

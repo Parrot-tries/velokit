@@ -4,6 +4,32 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] — 2026-12-27
+
+Cache-first YouTube import and a clearer runtime check.
+
+### Import reuse
+
+- **Import & chart is now cache-first.** Pasting a link for a video that already has a saved
+  `yt-<videoId>` chart reopens that chart with its cached audio straight from local storage and
+  makes no network request. If audio is cached but the chart was not saved, the cached blob is
+  decoded and re-analysed without calling yt-dlp. Only an uncached video runs the download helper.
+- Automatic auto-chart on the import path now saves the resulting chart to the browser right away,
+  so importing the same link again reopens the chart and audio instantly. The success message says
+  it was saved; a storage-quota failure still falls back to "Press Save to browser".
+- Client helper `extractYouTubeVideoId` (watch, youtu.be, shorts, live, embed; 11-char id check)
+  drives the cache lookup. The Electron main process still validates every URL before downloading.
+
+### Desktop hardening
+
+- `main.cjs` checks for `runtime/vendor/next` before spawning the local server and shows a clear
+  reinstall/rebuild message when the runtime is incomplete. This replaces the raw
+  `Cannot find module 'next'` stack that appeared in interim local builds created before the
+  `node_modules` to `vendor` staging fix. Published 1.1.0+ packages already stage `vendor`; 1.1.1
+  reports the problem readably if a custom build is missing it.
+- `VELOKIT_USER_DATA` environment variable lets tests and side-by-side runs use a separate profile
+  so they never collide with an installed VeloKit window through the single-instance lock.
+
 ## [1.1.0] — 2026-12-27
 
 Windows desktop release: VeloKit now ships as an installer and a portable exe, with YouTube link
@@ -143,5 +169,6 @@ a pnpm + Turborepo monorepo with a Next.js client, a shared Zod chart contract a
   9 Playwright checks in Chromium, all passing.
 - No placeholder code, stubs or sample assets anywhere in the repository.
 
+[1.1.1]: https://github.com/Parrot-tries/velokit/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Parrot-tries/velokit/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Parrot-tries/velokit/releases/tag/v1.0.0
