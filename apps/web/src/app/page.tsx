@@ -5,6 +5,42 @@ import {
   countBars,
 } from "@velokit/chart-schema";
 
+const REPO_URL = "https://github.com/Parrot-tries/velokit";
+const RELEASES_URL = `${REPO_URL}/releases`;
+const DOCS_URL = `${REPO_URL}/tree/main/docs`;
+
+const HERO_PADS = [
+  { short: "KICK", name: "Kick", key: "Space", color: "#d97706" },
+  { short: "SNARE", name: "Snare", key: "F", color: "#0284c7" },
+  { short: "CH", name: "Closed hi-hat", key: "D", color: "#059669" },
+  { short: "OH", name: "Open hi-hat", key: "S", color: "#0d9488" },
+  { short: "T1", name: "High tom", key: "E", color: "#ea580c" },
+  { short: "T2", name: "Mid tom", key: "R", color: "#db2777" },
+  { short: "FT", name: "Floor tom", key: "W", color: "#9333ea" },
+  { short: "CR-L", name: "Left crash", key: "Q", color: "#ca8a04" },
+  { short: "CR-R", name: "Right crash", key: "P", color: "#4f46e5" },
+  { short: "RIDE", name: "Ride", key: "O", color: "#2563eb" },
+] as const;
+
+/** Lane index and top edge (in SVG units) for the static highway illustration. */
+const HIGHWAY_NOTES: ReadonlyArray<readonly [lane: number, y: number]> = [
+  [0, 150],
+  [0, 86],
+  [1, 70],
+  [1, 188],
+  [2, 40],
+  [2, 124],
+  [2, 208],
+  [3, 236],
+  [4, 16],
+  [4, 96],
+  [5, 168],
+  [6, 60],
+  [7, 204],
+  [8, 32],
+  [9, 132],
+];
+
 const ARCHITECTURE_HIGHLIGHTS = [
   {
     number: "01",
@@ -71,119 +107,147 @@ const QUICK_START = [
   },
 ];
 
+const MONOREPO_TREE = `apps/web/                Next.js 16 client, routes, worklets
+packages/chart-schema/   Zod contract, timing math, CC0 grooves
+crates/velokit-dsp/      Rust validator, MIDI parser, onset DSP, WASM
+docs/                    architecture, chart-format-v1, troubleshooting
+.github/workflows/       Web + Rust + WASM checks`;
+
+const BUILD_COMMANDS = `pnpm install
+pnpm dev                # http://localhost:3000
+pnpm build              # worklets + Next.js build
+pnpm -r test            # schema, hit detector, storage
+pnpm wasm:build         # optional Rust DSP -> WASM
+cargo test --workspace`;
+
+const REPO_FACTS = [
+  ["45", "TypeScript unit tests"],
+  ["19", "Rust DSP tests"],
+  ["9", "Playwright browser checks"],
+  ["3", "CI jobs: Web, Rust, WASM"],
+] as const;
+
 function HeroHighway() {
   return (
-    <svg viewBox="0 0 560 360" role="img" aria-label="Stylized VeloKit falling-note highway preview">
-      <defs>
-        <linearGradient id="lp-bg" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#06090f" />
-          <stop offset="60%" stopColor="#0a0f19" />
-          <stop offset="100%" stopColor="#0e1524" />
-        </linearGradient>
-        <linearGradient id="lp-hit" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgba(246,161,58,0)" />
-          <stop offset="100%" stopColor="rgba(246,161,58,0.22)" />
-        </linearGradient>
-        <linearGradient id="lp-kick" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#f6a13a" />
-          <stop offset="100%" stopColor="#5a3a16" />
-        </linearGradient>
-        <linearGradient id="lp-snare" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#4bd7ff" />
-          <stop offset="100%" stopColor="#16465a" />
-        </linearGradient>
-        <linearGradient id="lp-hat" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#38e6a4" />
-          <stop offset="100%" stopColor="#155440" />
-        </linearGradient>
-        <linearGradient id="lp-tom" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#ff8d61" />
-          <stop offset="100%" stopColor="#6b3524" />
-        </linearGradient>
-        <linearGradient id="lp-ride" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#6fb7ff" />
-          <stop offset="100%" stopColor="#223d66" />
-        </linearGradient>
-      </defs>
+    <svg
+      viewBox="0 0 560 336"
+      role="img"
+      aria-label="Flat diagram of VeloKit's ten-lane falling-note highway, with pad-colored note blocks descending toward a hit line"
+    >
+      <rect width="560" height="336" fill="#fbf8f1" />
 
-      <rect width="560" height="360" rx="14" fill="url(#lp-bg)" />
-
-      {/* Lanes */}
-      {Array.from({ length: 10 }, (_, lane) => (
-        <g key={lane}>
-          <rect x={lane * 56} y="0" width="56" height="288" fill={lane % 2 === 0 ? "rgba(255,255,255,0.018)" : "rgba(255,255,255,0.006)"} />
-          <line x1={lane * 56 + 0.5} y1="0" x2={lane * 56 + 0.5} y2="360" stroke="rgba(255,255,255,0.07)" strokeWidth="1" />
+      {HERO_PADS.map((pad, lane) => (
+        <g key={pad.name}>
+          <rect
+            x={lane * 56}
+            y="0"
+            width="56"
+            height="336"
+            fill={lane % 2 === 0 ? "#f7f2e8" : "#f1ebdd"}
+          />
+          <line
+            x1={lane * 56 + 0.5}
+            y1="0"
+            x2={lane * 56 + 0.5}
+            y2="336"
+            stroke="rgba(18,16,12,0.16)"
+            strokeWidth="1"
+          />
         </g>
       ))}
 
-      {/* Beat grid */}
-      <line x1="0" y1="58" x2="560" y2="58" stroke="rgba(246,161,58,0.3)" strokeWidth="1.5" />
-      <line x1="0" y1="142" x2="560" y2="142" stroke="rgba(148,163,184,0.12)" strokeWidth="1" />
-      <line x1="0" y1="226" x2="560" y2="226" stroke="rgba(246,161,58,0.3)" strokeWidth="1.5" />
-      <text x="550" y="52" textAnchor="end" fontFamily="ui-monospace, monospace" fontSize="10" fontWeight="700" fill="rgba(255,214,155,0.7)">
-        BAR 5 · 92 BPM
+      {[56, 140, 224].map((y) => (
+        <line
+          key={`bar-${y}`}
+          x1="0"
+          y1={y}
+          x2="560"
+          y2={y}
+          stroke="rgba(18,16,12,0.3)"
+          strokeWidth="1"
+        />
+      ))}
+      {[98, 182].map((y) => (
+        <line
+          key={`beat-${y}`}
+          x1="0"
+          y1={y}
+          x2="560"
+          y2={y}
+          stroke="rgba(18,16,12,0.1)"
+          strokeWidth="1"
+        />
+      ))}
+
+      {HIGHWAY_NOTES.map(([lane, y], index) => (
+        <rect
+          key={index}
+          x={lane * 56 + 6}
+          y={y}
+          width="44"
+          height="24"
+          rx="3"
+          fill={HERO_PADS[lane]?.color ?? "#12100c"}
+          stroke="#12100c"
+          strokeWidth="1.5"
+        />
+      ))}
+
+      <rect x="0" y="262" width="560" height="42" fill="#f6d79b" />
+      <line x1="0" y1="262" x2="560" y2="262" stroke="rgba(18,16,12,0.32)" strokeWidth="1" />
+      <line x1="0" y1="286" x2="560" y2="286" stroke="#12100c" strokeWidth="2" />
+      {HERO_PADS.map((pad, lane) => (
+        <rect
+          key={`target-${pad.name}`}
+          x={lane * 56 + 11}
+          y="291"
+          width="34"
+          height="8"
+          rx="1"
+          fill="#fbf8f1"
+          stroke={pad.color}
+          strokeWidth="1.5"
+        />
+      ))}
+
+      <rect x="252" y="230" width="136" height="22" fill="#12100c" />
+      <text
+        x="320"
+        y="245"
+        textAnchor="middle"
+        fontFamily="ui-monospace, monospace"
+        fontSize="9.5"
+        fontWeight="800"
+        letterSpacing="0.08em"
+        fill="#f2b23e"
+      >
+        PERFECT −4 ms
       </text>
 
-      {/* Notes */}
-      <g>
-        <rect x="8" y="70" width="44" height="26" rx="7" fill="url(#lp-hat)" stroke="rgba(255,255,255,0.3)" />
-        <rect x="120" y="34" width="44" height="26" rx="7" fill="url(#lp-hat)" stroke="rgba(255,255,255,0.3)" />
-        <rect x="176" y="180" width="44" height="26" rx="7" fill="url(#lp-hat)" stroke="rgba(255,255,255,0.3)" />
-        <rect x="232" y="96" width="44" height="26" rx="7" fill="url(#lp-hat)" stroke="rgba(255,255,255,0.3)" />
-        <rect x="288" y="14" width="44" height="26" rx="7" fill="url(#lp-hat)" stroke="rgba(255,255,255,0.3)" opacity="0.6" />
-        <rect x="64" y="110" width="44" height="28" rx="7" fill="url(#lp-snare)" stroke="rgba(255,255,255,0.32)" />
-        <rect x="8" y="20" width="44" height="28" rx="7" fill="url(#lp-snare)" stroke="rgba(255,255,255,0.32)" />
-        <rect x="232" y="48" width="44" height="28" rx="7" fill="url(#lp-snare)" stroke="rgba(255,255,255,0.32)" opacity="0.55" />
-        <rect x="344" y="122" width="44" height="30" rx="8" fill="url(#lp-kick)" stroke="rgba(255,255,255,0.42)" />
-        <rect x="120" y="196" width="44" height="30" rx="8" fill="url(#lp-kick)" stroke="rgba(255,255,255,0.42)" />
-        <rect x="8" y="150" width="44" height="30" rx="8" fill="url(#lp-kick)" stroke="rgba(255,255,255,0.3)" opacity="0.65" />
-        <rect x="400" y="70" width="44" height="26" rx="7" fill="url(#lp-tom)" stroke="rgba(255,255,255,0.3)" />
-        <rect x="456" y="34" width="44" height="26" rx="7" fill="url(#lp-tom)" stroke="rgba(255,255,255,0.3)" />
-        <rect x="512" y="12" width="40" height="26" rx="7" fill="url(#lp-ride)" stroke="rgba(255,255,255,0.3)" />
-      </g>
-
-      {/* Hit line */}
-      <rect x="0" y="252" width="560" height="46" fill="url(#lp-hit)" />
-      <line x1="0" y1="288" x2="560" y2="288" stroke="rgba(255,193,107,0.85)" strokeWidth="2" />
-      {Array.from({ length: 10 }, (_, lane) => (
-        <rect key={lane} x={lane * 56 + 11} y="284" width="34" height="8" rx="4" fill="#080c14" stroke={["#f6a13a", "#4bd7ff", "#38e6a4", "#8af2c9", "#ff8d61", "#f56d92", "#dc64dd", "#ffd166", "#b59cff", "#6fb7ff"][lane]} strokeOpacity="0.75" strokeWidth="1.25" />
-      ))}
-
-      {/* Hit feedback */}
-      <g>
-        <circle cx="86" cy="288" r="22" fill="none" stroke="#64f5c8" strokeWidth="2.5" opacity="0.8" />
-        <text x="86" y="252" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11" fontWeight="800" fill="#64f5c8">
-          PERFECT
-        </text>
-        <text x="86" y="242" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="9" fill="rgba(255,255,255,0.8)">
-          −4ms
-        </text>
-      </g>
-
-      {/* Legend */}
-      <rect x="0" y="300" width="560" height="60" fill="rgba(6,9,15,0.94)" />
-      {[
-        ["KICK", "Space", "#f6a13a"],
-        ["SNARE", "F", "#4bd7ff"],
-        ["CH", "D", "#38e6a4"],
-        ["OH", "S", "#8af2c9"],
-        ["T1", "E", "#ff8d61"],
-        ["T2", "R", "#f56d92"],
-        ["FT", "W", "#dc64dd"],
-        ["CR-L", "Q", "#ffd166"],
-        ["CR-R", "P", "#b59cff"],
-        ["RIDE", "O", "#6fb7ff"],
-      ].map(([label, key, color], index) => (
-        <g key={label} transform={`translate(${index * 56 + 28}, 0)`}>
-          <circle cx="0" cy="322" r="3.5" fill={color} />
-          <text x="0" y="339" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="9" fontWeight="700" fill="#e7edf7">
-            {label}
-          </text>
-          <text x="0" y="352" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="8.5" fontWeight="600" fill="rgba(160,176,199,0.86)">
-            {key}
-          </text>
-        </g>
-      ))}
+      <rect x="0" y="304" width="560" height="32" fill="#12100c" />
+      <text
+        x="12"
+        y="324"
+        fontFamily="ui-monospace, monospace"
+        fontSize="9.5"
+        fontWeight="700"
+        letterSpacing="0.1em"
+        fill="#f1ecdf"
+      >
+        FALLING-NOTE HIGHWAY · 10 LANES
+      </text>
+      <text
+        x="548"
+        y="324"
+        textAnchor="end"
+        fontFamily="ui-monospace, monospace"
+        fontSize="9.5"
+        fontWeight="700"
+        letterSpacing="0.1em"
+        fill="#f2b23e"
+      >
+        BAR 5 · 92 BPM · 4/4
+      </text>
     </svg>
   );
 }
@@ -191,171 +255,237 @@ function HeroHighway() {
 export default function LandingPage() {
   return (
     <div className="landing">
-      <section className="hero" aria-labelledby="hero-title">
-        <div>
-          <span className="hero-kicker">Open-source drum studio · runs fully in your browser</span>
-          <h1 id="hero-title" className="hero-title">
-            Learn drums on the <em>falling-note highway</em> built for real practice.
-          </h1>
-          <p className="hero-lede">
-            VeloKit is a rhythm game and a practice studio in one. Play along with a click-accurate
-            AudioWorklet clock, a canvas note highway and a playable ten-piece SVG kit through your
-            keyboard or Web MIDI drums. Then slow it down, loop two bars, read your timing bias and
-            build your own charts from local audio or MIDI files.
-          </p>
-          <div className="hero-actions">
-            <Link href="/play" className="btn btn-primary btn-lg">
-              Start practicing
-            </Link>
-            <Link href="/studio" className="btn btn-chip btn-lg">
-              Open chart studio
-            </Link>
-            <Link href="/calibrate" className="btn btn-ghost btn-lg">
-              Calibrate latency
-            </Link>
-          </div>
-          <div className="hero-stats">
-            <div className="hero-stat">
-              <strong>10 pads</strong>
-              <span>kick to ride</span>
-            </div>
-            <div className="hero-stat">
-              <strong>±35 ms</strong>
-              <span>perfect window</span>
-            </div>
-            <div className="hero-stat">
-              <strong>4 grooves</strong>
-              <span>CC0 starter pack</span>
-            </div>
-            <div className="hero-stat">
-              <strong>0 uploads</strong>
-              <span>local-first storage</span>
-            </div>
-          </div>
+      <div className="lp-wrap">
+        <div className="lp-rail">
+          <span>VeloKit — open-source drum practice studio</span>
+          <span>Next.js 16 · Rust DSP · Web Audio · Web MIDI</span>
         </div>
 
-        <div className="hero-visual">
-          <HeroHighway />
-          <div className="hero-now">
-            <div className="hero-now-meta">
-              <strong>Pocket Backbeat · 92 BPM</strong>
-              <span>8 bars · eighth-note hats · backbeat on 2 and 4</span>
+        <section className="hero" aria-labelledby="hero-title">
+          <div className="hero-copy">
+            <span className="lp-stamp">Open source · MIT license · v1.0.0</span>
+            <h1 id="hero-title" className="hero-title">
+              Learn drums on a <em>falling-note highway</em> built for real practice.
+            </h1>
+            <p className="hero-lede">
+              VeloKit is a rhythm game and a practice studio in one. Play along with a click-accurate
+              AudioWorklet clock, a canvas note highway and a playable ten-piece SVG kit through your
+              keyboard or Web MIDI drums. Then slow it down, loop two bars, read your timing bias and
+              build your own charts from local audio or MIDI files.
+            </p>
+            <div className="hero-actions">
+              <Link href="/play" className="btn btn-primary btn-lg">
+                Start practicing
+              </Link>
+              <Link href="/studio" className="btn btn-chip btn-lg">
+                Open chart studio
+              </Link>
+              <Link href="/calibrate" className="btn btn-ghost btn-lg">
+                Calibrate latency
+              </Link>
             </div>
-            <div className="hero-now-keys" aria-hidden="true">
-              <kbd>Space</kbd>
-              <kbd>F</kbd>
-              <kbd>D</kbd>
-              <kbd>O</kbd>
+            <div className="hero-stats">
+              <div className="hero-stat">
+                <strong>10 pads</strong>
+                <span>kick to ride</span>
+              </div>
+              <div className="hero-stat">
+                <strong>±35 ms</strong>
+                <span>perfect window</span>
+              </div>
+              <div className="hero-stat">
+                <strong>4 grooves</strong>
+                <span>CC0 starter pack</span>
+              </div>
+              <div className="hero-stat">
+                <strong>0 uploads</strong>
+                <span>local-first storage</span>
+              </div>
             </div>
           </div>
-        </div>
-      </section>
+
+          <div className="hero-visual">
+            <div className="figure-head">
+              <span>Fig. 01 — Practice highway</span>
+              <span>Pocket Backbeat · 92 BPM</span>
+            </div>
+            <HeroHighway />
+            <ul className="pad-ledger" aria-label="Default keyboard mapping for the ten pads">
+              {HERO_PADS.map((pad) => (
+                <li key={pad.name} title={pad.name}>
+                  <i className="pad-dot" style={{ background: pad.color }} aria-hidden="true" />
+                  <span className="pad-name">{pad.short}</span>
+                  <kbd>{pad.key}</kbd>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      </div>
 
       <section className="landing-section" aria-labelledby="quick-start-title">
-        <div className="section-head">
-          <span className="eyebrow">Quick start</span>
-          <h2 id="quick-start-title">Three steps from first tap to full track</h2>
-          <p>
-            No account, no install, no sample library to download. Every tool below works on the
-            same browser tab and keeps your settings, custom charts and practice history in local
-            storage.
-          </p>
-        </div>
-        <div className="step-grid">
-          {QUICK_START.map((item) => (
-            <article key={item.step} className="step-card">
-              <span className="step-num">{item.step}</span>
-              <h3>{item.title}</h3>
-              <p>{item.body}</p>
-              <Link href={item.href} className="text-link">
-                {item.linkLabel} →
-              </Link>
-            </article>
-          ))}
+        <div className="lp-wrap">
+          <div className="section-head">
+            <span className="eyebrow">Quick start</span>
+            <h2 id="quick-start-title">Three steps from first tap to full track</h2>
+            <p>
+              No account, no install, no sample library to download. Every tool below works in the
+              same browser tab and keeps your settings, custom charts and practice history in local
+              storage.
+            </p>
+          </div>
+          <div className="step-grid">
+            {QUICK_START.map((item) => (
+              <article key={item.step} className="step-card">
+                <span className="step-num">{item.step}</span>
+                <h3>{item.title}</h3>
+                <p>{item.body}</p>
+                <Link href={item.href} className="text-link">
+                  {item.linkLabel} →
+                </Link>
+              </article>
+            ))}
+          </div>
         </div>
       </section>
 
       <section className="landing-section" aria-labelledby="grooves-title">
-        <div className="section-head">
-          <span className="eyebrow">Featured starter grooves</span>
-          <h2 id="grooves-title">Four grooves, every pad in the kit</h2>
-          <p>
-            Written for VeloKit under CC0-1.0, synthesized in real time by the built-in drum engine
-            so they work offline the moment the page loads. Jump straight in or open one in the
-            studio to remix it.
-          </p>
-        </div>
-        <div className="groove-grid">
-          {STARTER_GROOVES.map((groove) => {
-            const bars = countBars(groove.tempo, groove.audio.durationSec);
-            const blurb = STARTER_GROOVE_BLURBS[groove.id] ?? "";
-            const usedPads = new Set(groove.notes.map((note) => note.pad)).size;
-            return (
-              <article key={groove.id} className="groove-card">
-                <div className="groove-top">
-                  <span className={`difficulty-pill diff-${groove.difficulty}`}>
-                    {groove.difficulty}
-                  </span>
-                  <span className="groove-tempo">{groove.tempo.bpm} BPM · 4/4</span>
-                </div>
-                <h3>{groove.title}</h3>
-                <p className="groove-blurb">{blurb}</p>
-                <div className="groove-meta">
-                  <span>{groove.notes.length} notes</span>
-                  <span>{bars} bars</span>
-                  <span>{usedPads} pads</span>
-                </div>
-                <div className="groove-actions">
-                  <Link href={`/play?groove=${groove.id}`} className="btn btn-primary">
-                    Practice
-                  </Link>
-                  <Link href={`/studio?groove=${groove.id}`} className="btn btn-chip">
-                    Edit copy
-                  </Link>
-                </div>
-              </article>
-            );
-          })}
+        <div className="lp-wrap">
+          <div className="section-head">
+            <span className="eyebrow">Starter grooves</span>
+            <h2 id="grooves-title">Four grooves, every pad in the kit</h2>
+            <p>
+              Written for VeloKit under CC0-1.0 and synthesized in real time by the built-in drum
+              engine, so they work offline the moment the page loads. Jump straight in or open one
+              in the studio to remix it.
+            </p>
+          </div>
+          <div className="groove-grid">
+            {STARTER_GROOVES.map((groove) => {
+              const bars = countBars(groove.tempo, groove.audio.durationSec);
+              const blurb = STARTER_GROOVE_BLURBS[groove.id] ?? "";
+              const usedPads = new Set(groove.notes.map((note) => note.pad)).size;
+              return (
+                <article key={groove.id} className="groove-card">
+                  <div className="groove-top">
+                    <span className={`difficulty-pill diff-${groove.difficulty}`}>
+                      {groove.difficulty}
+                    </span>
+                    <span className="groove-tempo">{groove.tempo.bpm} BPM · 4/4</span>
+                  </div>
+                  <h3>{groove.title}</h3>
+                  <p className="groove-blurb">{blurb}</p>
+                  <div className="groove-meta">
+                    <span>{groove.notes.length} notes</span>
+                    <span>{bars} bars</span>
+                    <span>{usedPads} pads</span>
+                  </div>
+                  <div className="groove-actions">
+                    <Link href={`/play?groove=${groove.id}`} className="btn btn-primary">
+                      Practice
+                    </Link>
+                    <Link href={`/studio?groove=${groove.id}`} className="btn btn-chip">
+                      Edit copy
+                    </Link>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
         </div>
       </section>
 
       <section className="landing-section" aria-labelledby="architecture-title">
-        <div className="section-head">
-          <span className="eyebrow">Under the hood</span>
-          <h2 id="architecture-title">Built like an instrument, not a toy</h2>
-          <p>
-            VeloKit is a pnpm + Turborepo monorepo with a shared Zod chart contract, a clippy-clean
-            Rust DSP crate and a Next.js client whose hot paths never touch React.
-          </p>
-        </div>
-        <div className="arch-grid">
-          {ARCHITECTURE_HIGHLIGHTS.map((item) => (
-            <article key={item.number} className="arch-card">
-              <span className="arch-num">{item.number}</span>
-              <h3>{item.title}</h3>
-              <p>{item.body}</p>
-            </article>
-          ))}
+        <div className="lp-wrap">
+          <div className="section-head">
+            <span className="eyebrow">Under the hood</span>
+            <h2 id="architecture-title">Built like an instrument, not a toy</h2>
+            <p>
+              VeloKit is a pnpm + Turborepo monorepo: a shared Zod chart contract, a clippy-clean
+              Rust DSP crate and a Next.js client whose hot paths never touch React.
+            </p>
+          </div>
+          <div className="arch-grid">
+            {ARCHITECTURE_HIGHLIGHTS.map((item) => (
+              <article key={item.number} className="arch-card">
+                <span className="arch-num">{item.number}</span>
+                <h3>{item.title}</h3>
+                <p>{item.body}</p>
+              </article>
+            ))}
+          </div>
         </div>
       </section>
 
-      <section className="landing-cta" aria-labelledby="cta-title">
-        <div>
-          <span className="eyebrow">Ready when you are</span>
-          <h2 id="cta-title">Sticks down, metronome on.</h2>
-          <p>
-            Open the practice studio and press Enter or Space to play. Your keyboard is already
-            mapped to all ten pads, and the starter grooves sound complete with no audio files at
-            all.
-          </p>
+      <section className="landing-section" id="repository" aria-labelledby="repository-title">
+        <div className="lp-wrap">
+          <div className="section-head">
+            <span className="eyebrow">Repository</span>
+            <h2 id="repository-title">One repo, three workspaces, no backend to run</h2>
+            <p>
+              Everything ships as source you can read: MIT-licensed TypeScript and Rust, a
+              versioned chart format, a CI matrix that builds the WASM DSP and drives Playwright,
+              and docs that explain the timing model end to end.
+            </p>
+          </div>
+          <div className="repo-grid">
+            <div className="repo-panel">
+              <div className="repo-panel-head">
+                <span>Monorepo layout</span>
+                <span>pnpm + Turborepo</span>
+              </div>
+              <pre className="repo-code">{MONOREPO_TREE}</pre>
+            </div>
+            <div className="repo-panel">
+              <div className="repo-panel-head">
+                <span>Build and verify</span>
+                <span>Node 22+ · Rust 1.75+</span>
+              </div>
+              <pre className="repo-code">{BUILD_COMMANDS}</pre>
+              <ul className="repo-facts" aria-label="Verified checks">
+                {REPO_FACTS.map(([value, label]) => (
+                  <li key={label}>
+                    <strong>{value}</strong> {label}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+          <div className="repo-links">
+            <a href={REPO_URL} className="btn btn-primary btn-lg" target="_blank" rel="noopener">
+              GitHub repository ↗
+            </a>
+            <a href={RELEASES_URL} className="btn btn-chip btn-lg" target="_blank" rel="noopener">
+              Release notes ↗
+            </a>
+            <a href={DOCS_URL} className="btn btn-ghost btn-lg" target="_blank" rel="noopener">
+              Read the docs ↗
+            </a>
+          </div>
         </div>
-        <div className="landing-cta-actions">
-          <Link href="/play?groove=pocket-backbeat" className="btn btn-primary btn-lg">
-            Practice Pocket Backbeat
-          </Link>
-          <Link href="/studio" className="btn btn-chip btn-lg">
-            Build a chart from audio
-          </Link>
+      </section>
+
+      <section className="landing-section landing-section-last" aria-labelledby="cta-title">
+        <div className="lp-wrap">
+          <div className="landing-cta">
+            <div>
+              <span className="eyebrow">Ready when you are</span>
+              <h2 id="cta-title">Sticks down, metronome on.</h2>
+              <p>
+                Open the practice studio and press Enter or Space to play. Your keyboard is already
+                mapped to all ten pads, and the starter grooves sound complete with no audio files
+                at all.
+              </p>
+            </div>
+            <div className="landing-cta-actions">
+              <Link href="/play?groove=pocket-backbeat" className="btn btn-primary btn-lg">
+                Practice Pocket Backbeat
+              </Link>
+              <Link href="/studio" className="btn btn-chip btn-lg">
+                Build a chart from audio
+              </Link>
+            </div>
+          </div>
         </div>
       </section>
     </div>

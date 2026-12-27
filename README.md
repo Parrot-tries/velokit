@@ -7,6 +7,9 @@ AudioWorklet clock, Web MIDI Learn, a guided latency calibration wizard and a wa
 No accounts, no uploads, no remote scraping: bring your own local audio files, Standard MIDI files or
 `.velokit.json` charts, or start immediately with four bundled CC0 grooves synthesized in real time.
 
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.0.0)
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+
 ## Why VeloKit
 
 - **One room for play and study.** The falling-note highway, spatial drum kit, A-B loop, speed control
@@ -78,7 +81,7 @@ telemetry fallback.
 
 | Route | Purpose |
 | --- | --- |
-| `/` | Landing page: hero preview, quick start, featured CC0 grooves, architecture highlights |
+| `/` | Landing page: flat print-sheet hero and highway figure, quick start, CC0 grooves, architecture highlights, repository sheet with layout, commands and links |
 | `/play` | Practice studio: highway, SVG kit, transport, A-B loop, speed, offsets, telemetry, modals, shareable URL state |
 | `/studio` | Chart studio: local audio decode + waveform peaks, timeline editor, details form, experimental auto-chart worker, saved chart library |
 | `/calibrate` | Standalone calibration wizard page (same component as the in-play modal) |
