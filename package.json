@@ -1,0 +1,29 @@
+{
+  "name": "velokit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "VeloKit — an open-source drum-learning rhythm game and practice studio.",
+  "license": "MIT",
+  "packageManager": "pnpm@12.30.1",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev --filter=web",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "lint": "turbo run typecheck",
+    "e2e": "pnpm --filter web exec playwright test",
+    "wasm:build": "wasm-pack build crates/velokit-dsp --target web --out-dir pkg --release && node scripts/copy-wasm.mjs",
+    "cargo:test": "cargo test --workspace",
+    "cargo:clippy": "cargo clippy --workspace --all-targets -- -D warnings",
+    "format": "prettier --write \"**/*.{ts,tsx,json,md,css,yml,yaml}\""
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2",
+    "turbo": "^2.11.17",
+    "typescript": "5.9.3"
+  }
+}

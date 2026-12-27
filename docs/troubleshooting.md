@@ -1,0 +1,238 @@
+# Troubleshooting
+
+Most VeloKit problems come from browser audio policies, missing browser features or local files that
+are no longer around. Work through the matching section below.
+
+## Nothing plays when I press Play
+
+- **Audio needs a user gesture.** Browsers create or resume an `AudioContext` only after a click or
+  keypress. Press **Play** (or `Enter`) directly; if the notice says audio could not start, check the
+  tab's site sound permission and try again. Tapping a kit pad also unlocks output.
+- **The AudioContext is suspended after returning to the tab.** Click Play again or tap a pad.
+- **Check the Telemetry drawer.** Open "Telemetry" in the transport. "Context state" should read
+  `running`; "Clock source" should read `MessagePort telemetry fallback` or
+  `SharedArrayBuffer ring telemetry` and the status pill `worklet online`.
+- **Muted tab or system output.** VeloKit does not control OS output routing.
+
+## The clock worklet is offline ("worklet idle")
+
+The engine always inserts a clock/telemetry worklet at `/worklets/clock-engine.worklet.js`. If the file
+is missing or fails to load, audio still routes directly to the destination, but telemetry shows
+`worklet idle` / `Not initialized`.
+
+- Run `pnpm build` (or `pnpm dev`, which runs `predev`) so `apps/web/scripts/build-worklets.mjs`
+  generates `apps/web/public/worklets/clock-engine.worklet.js`.
+- Make sure your static host serves `/worklets/*` from `apps/web/public/worklets` and does not block
+  it with a Content-Security-Policy that lacks `worker-src 'self'` or `script-src 'self'` (AudioWorklet
+  modules load under `script-src`/`worker-src` depending on browser).
+- Reverse proxies must not rewrite or gzip-corrupt `.js` files under `/worklets/`.
+
+## SharedArrayBuffer telemetry is not used
+
+`SharedArrayBuffer` exists only in cross-origin isolated documents. VeloKit enables isolation only
+when you opt in:
+
+```bash
+VELOKIT_ENABLE_SAB=1 pnpm build
+VELOKIT_ENABLE_SAB=1 pnpm start
+```
+
+Both build and start must have the variable set because headers are generated from the runtime
+environment. Verify the response headers include:
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+and in DevTools `crossOriginIsolated === true`. Without isolation the engine intentionally uses the
+`MessagePort` fallback, which is reported as `MessagePort telemetry fallback` and is expected, not a
+bug.
+
+Note: COEP `require-corp` blocks cross-origin resources that do not send CORP/CORS headers, so only
+enable this flag when everything your deployment embeds supports it (and when a chart's `audio.url`
+points to a CORS-enabled origin).
+
+## Auto-chart says it is using the TypeScript fallback
+
+That is expected unless you built the WASM package:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-pack            # or download a wasm-pack binary
+pnpm wasm:build                    # wasm-pack build + node scripts/copy-wasm.mjs
+pnpm build
+```
+
+If `wasm-pack` is not available, the same package can be produced with the plain Cargo toolchain and
+`wasm-bindgen-cli` (install it at the version matching `wasm-bindgen` in `Cargo.lock`):
+
+```bash
+cargo install wasm-bindgen-cli --version 0.2.131 --locked
+cargo build -p velokit-dsp --target wasm32-unknown-unknown --release
+wasm-bindgen --target web --out-dir crates/velokit-dsp/pkg \
+  target/wasm32-unknown-unknown/release/velokit_dsp.wasm
+node scripts/copy-wasm.mjs
+```
+
+The worker tries `/wasm/velokit_dsp.js` first. If the package is missing (404), fails to initialise, or
+returns a `{ ok: false }` envelope, the worker runs the pure-TypeScript FFT mirror and reports
+`Engine: TS fallback`. Results are equivalent in shape; the warning `Experimental approximate
+transcription…` is always shown. If `wasm-pack` itself is unavailable on your machine, the fallback is
+fully functional — nothing else needs the WASM module.
+
+## Auto-chart finds too few or too many hits
+
+It is an approximate detector: Hann STFT → log-magnitude spectral flux → adaptive peak pick →
+heuristic band classification. Adjust the controls and rerun:
+
+- **Too few hits:** raise Sensitivity (0.25×–4×), lower the Minimum gap (40 ms), or set Grid snap to
+  "No snapping" to keep every raw onset. Very compressed or quiet mixes may need a louder source.
+- **Too many hits (noise / cymbal wash):** lower Sensitivity, raise Minimum gap to 90–120 ms, or set a
+  known Tempo so the output is quantized to a steady grid (duplicates inside a grid slot collapse to
+  the strongest hit).
+- **Wrong pads:** the classifier guesses only among kick, snare, closed hi-hat and three toms from five
+  coarse bands (30–160, 160–400, 400–2500, 2500–6000, 6000–16000 Hz). Crashes, ride and open hi-hat are
+  never guessed. Toms and snare are the usual confusions; fix them in the timeline inspector.
+- **Tempo estimate looks wrong:** tempo estimation runs only when Tempo is `0` and searches 60–180 BPM
+  with a soft prior around 118 BPM. Enter the tempo manually for half/double-time confusion. The
+  "Use … BPM" button applies the estimate to the chart without moving existing notes.
+- **Long recordings:** only the first 180 seconds are analyzed; the UI notes this in the result line.
+- **Analysis fails instantly:** make sure local audio is loaded (Run auto-chart stays disabled until a
+  file is decoded). If a Content-Security-Policy blocks `worker-src`, the worker cannot start and an
+  inline error appears instead.
+
+The detector runs on a mono mixdown (average of the first two channels) at the decoded buffer's sample
+rate (48 kHz for Studio decodes). Stereo-only percussion or phase-cancelled mono content can vanish.
+
+## Local audio or waveform peaks are missing after reload
+
+Browsers do not persist decoded audio and VeloKit does not store audio bytes in `localStorage`. A
+saved `local` chart stores its notes, duration and offset only, and the Play page shows an info notice.
+Load the same audio file again with **Load audio** in Play (or **Choose audio file** in Studio) and the
+chart lines up as before. Keep the audio file next to the `.velokit.json` export if you share charts.
+
+## "Could not decode …" when loading audio
+
+- Supported inputs depend on the browser's decoder; WAV, MP3, FLAC and OGG are accepted by the file
+  pickers, and some browsers also decode M4A/AAC. Try a WAV/MP3 transcode if a format is rejected.
+- Files must be **under 200 MB** and **under 10 minutes** in Studio; auto-chart analyzes the first 180
+  seconds. The Play page rejects files above 200 MB.
+- Audio shorter than 0.5 seconds cannot form a Chart v1 duration and is rejected.
+- In Play, decoding works even while the AudioContext is still suspended; output simply starts on the
+  next Play/tap gesture.
+
+## Saved charts disappeared
+
+- Storage is per browser profile and per origin (`http://localhost:3000` vs `http://127.0.0.1:3000` vs
+  your deployed host each have separate `localStorage`).
+- Private/incognito windows and browsers with strict site-data clearing can discard `localStorage`
+  when the session ends.
+- VeloKit caps custom charts at 100, history at 100 sessions and calibration samples at 100. Old history
+  entries are dropped first; chart saves fail with a visible error when the quota or 100-chart cap is
+  reached.
+- Malformed or edited `velokit.state.v1` payloads fail Zod validation and fall back to defaults. If you
+  need backups, the storage layer exposes `exportStateJson` / `importStateJson` (see
+  `VeloKitStorage`), and charts can always be exported as `.velokit.json`.
+
+Legacy v0 keys (`velokit:v0:state`, `velokit:v0:settings`, `velokit:v0:charts`) are migrated on first
+load and removed afterwards.
+
+## Web MIDI does not work
+
+- **Firefox** does not expose `navigator.requestMIDIAccess` by default; `MidiBridgeState.permission`
+  reports `unsupported` and the MIDI Learn modal explains it. Keyboard play and calibration taps still
+  work.
+- **Safari** supports Web MIDI in recent versions; check site settings for MIDI permission. If access
+  was denied, re-allow it in the browser's site settings and press "Retry access".
+- **Permission prompt never appears:** access must be requested from a click. Use "Enable MIDI" in the
+  MIDI Learn modal or "Use MIDI pads" in the calibration wizard.
+- **Device shows no inputs:** check the OS sees the controller, try a different USB port/cable, or
+  select "All connected inputs". Hot-plug updates arrive through `MIDIAccess.onstatechange`.
+- **Pads trigger the wrong sounds:** open MIDI Learn, click "Learn" on the row for the intended pad,
+  hit the physical pad once, then close the modal. Mappings persist in settings.
+- **Notes feel late or jittery:** the Telemetry drawer shows "MIDI delivery jitter" (standard deviation
+  of the last 24 delivery lags). USB hubs and wireless adapters add latency; run the calibration wizard
+  and use the MIDI pad itself as the tap source so the measured lag includes the controller.
+
+## Calibration wizard problems
+
+- **Clicks are audible but taps say "too far from a click":** tap in time with the clicks, not ahead.
+  One tap per click; the first two clicks are warm-ups and ignored.
+- **Tap button feels slow:** the button uses `pointerdown` timestamp (`event.timeStamp`) mapped to the
+  AudioContext clock, not click completion. Avoid dragging off the button.
+- **Spread (σ) above ~18 ms:** rerun the twelve-tap test; the wizard drops only the fastest and slowest
+  taps, so a distracted take skews the mean.
+- **Measured tap lag looks huge:** Bluetooth headphones can add 150–300 ms. That is real audio latency;
+  values are clamped to ±500 ms after subtracting input offset.
+- **Skipping the audio test:** audio offset stays unchanged; only your manually chosen input offset is
+  saved.
+- **MIDI pads used for taps:** enable MIDI in the wizard first; each mapped note-on acts as a tap and
+  is timestamped from the MIDI event.
+
+## Timing feels offset in Play
+
+- Check the **Chart offset** field in the transport. It shifts the chart relative to the audio in
+  ±5 ms steps (clamped ±500 ms at runtime, ±5000 ms in stored charts). Positive values delay the audio
+  relative to the chart.
+- Verify calibrated values in Telemetry → "Audio offset" and "Input offset". Judging subtracts
+  `(inputOffset + audioOffset)` from the press time.
+- Speed changes (`0.50×`–`1.25×`) keep the transport anchored at the current song position and re-anchor
+  on rate changes; a brief fade avoids clicks. Very slow speeds still use the same ±35/75/120 ms windows
+  in chart time (which are more forgiving in wall-clock time at slower speeds).
+- Bluetooth audio output latency dominates perceived offset; calibrate with the same headphones/speakers
+  you practice with.
+
+## A-B loop behaves unexpectedly
+
+- The loop needs a start (A) and end (B) at least 50 ms apart. "Set A" uses the current song position;
+  "Set B" needs B after A. Setting B while the loop is off turns the loop on automatically. Setting a
+  new A that lands at or past B clears B.
+- Seeking or pressing Play while paused outside the loop range snaps playback to A. Setting a loop
+  while playing outside the range re-anchors at A.
+- On every wrap the hit detector re-arms notes inside `[A, B)`, resets the active combo (cumulative
+  score and counts are kept) and the audio chunks crossfade over ~3.5 ms so there is no click.
+- If "Loop is armed" appears, the loop toggle is on but A or B is missing; set both points.
+
+## MIDI file import errors
+
+Supported: Standard MIDI Files Format 0 and 1 with PPQN division and percussion on channel 10
+(velocity-0 note-ons count as note-offs). Rejected with readable messages: files under 14 bytes or with
+missing/malformed `MThd`/`MTrk` chunks, Format 2, SMPTE time division, invalid VLQ (> 4 bytes),
+truncated events, tempo out of range, no mapped percussion notes, more than 50,000 hits, charts longer
+than 3600 seconds, or files over 5 MB. Only General MIDI percussion notes map to pads; melodic tracks
+are ignored.
+
+## Studio editor quirks
+
+- **Add mode places a note on the wrong pad:** Add mode places notes on whichever lane you click
+  (snapped to the current division). Click a pad's name on the left to arm that pad and highlight its
+  lane first.
+- **Notes rejected on edit:** two notes on the same pad closer than 12 ms, out-of-range times, or
+  invalid ids are refused with an inline error and the chart is left untouched.
+- **Details form won't apply:** invalid BPM (20–400), beats per bar (1–16), offset (±5000 ms) or empty
+  trimmed strings surface the schema message and keep the previous values.
+- **Loading audio shortens the chart:** the chart duration follows the decoded audio; notes past the
+  new end are removed and the notice reports how many. Export first if you want to keep them.
+
+## Build, install and CI issues
+
+- **`pnpm.ps1 cannot be loaded` on Windows:** PowerShell execution policy blocks the script shim. Use
+  `pnpm.cmd` (`pnpm.cmd install`, `pnpm.cmd build`).
+- **pnpm build-script approval warnings:** pnpm 10+/12 requires `allowBuilds` in
+  `pnpm-workspace.yaml`. The repo already approves `@swc/core`, `esbuild`, `sharp` and
+  `unrs-resolver`.
+- **`next build` succeeds but Playwright fails to launch Chromium:** install the browser once with
+  `pnpm --filter web exec playwright install chromium` (add `--with-deps` on Debian/Ubuntu).
+- **Playwright web server port conflict:** Playwright starts `next start -p 3100` and reuses an
+  existing server outside CI. Set `VELOKIT_E2E_PORT` to change the port, and run `pnpm build` before
+  the e2e suite because it serves the production build.
+- **Turbo reports missing outputs:** the schema package emits declaration files into `dist/` and the
+  web app into `.next/`; clean `dist/` or `.next/` and rebuild if caching looks stale (`turbo run build
+  --force`).
+
+## Still stuck?
+
+Open an issue with browser + version, operating system, steps to reproduce, whether the clock worklet
+shows online in Telemetry, whether the page reports cross-origin isolation, and any console output.
+Security problems go through [SECURITY.md](../SECURITY.md).

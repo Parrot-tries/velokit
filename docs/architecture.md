@@ -1,0 +1,389 @@
+# VeloKit Architecture
+
+This document describes how VeloKit is put together: the monorepo boundaries, the audio and timing
+model, rendering strategy, persistence, MIDI, the auto-chart pipeline and the build chain.
+
+## 1. Monorepo at a glance
+
+```
+packages/chart-schema   Pure TypeScript contract: types, Zod schema, validators, timing math,
+                        starter grooves, schema tests. Consumed as source via transpilePackages.
+crates/velokit-dsp      Rust crate: schema mirror, validation, Standard MIDI File import,
+                        experimental onset detector, wasm-bindgen JSON-envelope exports.
+apps/web                Next.js 16 App Router client. All audio, rendering, storage, modals,
+                        editor, worker and routes live here.
+```
+
+Tooling: pnpm workspaces + Turborepo (`build`, `typecheck`, `test`, `dev` tasks), strict TypeScript
+(`strict`, `noUncheckedIndexedAccess`, `noImplicitOverride`, `noFallthroughCasesInSwitch`), Vitest for
+unit tests, Playwright (Chromium) for end-to-end tests, Cargo workspace for Rust.
+
+The web app renders four static routes: `/`, `/play`, `/studio`, `/calibrate`. There are no API routes
+and no server-side data. `next.config.ts` sets `transpilePackages: ["@velokit/chart-schema"]` and
+applies security headers (plus optional COOP/COEP when `VELOKIT_ENABLE_SAB=1`).
+
+## 2. Chart contract (`packages/chart-schema`)
+
+`types.ts` defines the canonical pad ids (`kick`, `snare`, `hihat_closed`, `hihat_open`, `tom_high`,
+`tom_mid`, `tom_floor`, `crash_left`, `crash_right`, `ride`), the pad registry (label, short label,
+GM note, colour, glow, lane index), defaults for kit/MIDI/key bindings, and the `VeloKitChart` type.
+
+`schema.ts` is the Zod boundary: `.strict()` objects everywhere, finite-number bounds, normalized id
+pattern `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`, note times within `[0, audio.durationSec]`, tempo
+changes sorted and within duration, per-pad minimum gap `MIN_SAME_PAD_GAP_SEC = 0.012` s, unique note
+ids, `audio.url` required when `audio.mode === "url"`. Limits: BPM `20..400`, duration `0.5..3600` s,
+up to `50_000` notes, `4096` tempo changes.
+
+`validators.ts` provides:
+
+- `normalizeChart` / `validateChart` / `chartToJson` — validation, canonical sorting of notes
+  (time, then lane, then id), tempo-map cleanup, canonical export.
+- Beat/time conversions across tempo changes: `secondsToBeat`, `beatToSeconds`, `getBpmAtTime`,
+  `buildBeatGrid`, `buildTimelineGrid`, `getBarIndexAtTime`, `getBarBounds`, `countBars`.
+- Editing helpers: `snapTimeToGrid`, `stepTimeByGrid`, `createNoteId`, `filterChartByPad`,
+  `estimateChartDuration`, `findOverlaps`, `findDuplicateNoteIds`.
+
+`fixtures/starter-grooves.ts` builds four CC0 grooves programmatically (`pocket-backbeat` 92 BPM,
+`ghost-note-funk` 104 BPM, `linear-fill-study` 116 BPM, `half-time-shuffle` 84 BPM) with synth audio
+mode, so they need no audio files.
+
+## 3. Audio engine (`apps/web/src/audio`)
+
+### 3.1 Topology
+
+```
+DrumSynth (livePad bus) ──► liveBus ─┐
+                                     ├─► masterGain (0.9) ─► ClockEngineProcessor worklet ─► destination
+scheduleBus (clicks + guide hits) ───┤                              │
+AudioBufferSourceNode chunks ────────┘                              ├─ SAB telemetry (isolated)
+                                                                    └─ MessagePort telemetry (fallback)
+```
+
+`ensureAudioReady()` lazily creates the `AudioContext` (`latencyHint: "interactive"`), `masterGain`,
+`liveBus`, `scheduleBus` and `DrumSynth`, then loads `/worklets/clock-engine.worklet.js` through
+`audioWorklet.addModule` and inserts the clock node between `masterGain` and `destination`. If
+AudioWorklet is unavailable or fails, `masterGain` connects directly to `destination` and the app keeps
+working without worklet telemetry. A processor error handler rewires output the same way.
+
+`DrumSynth` is a deterministic synthesis kit: each of the ten pads maps to an oscillator/noise recipe
+(kick pitch-swept sine body, snare noise + tone, metallic FM hats with choke for the open hat, toms,
+crashes, ride). `trigger(pad, when, velocity, destination, gain)` schedules nodes precisely on the
+AudioContext clock; `triggerClick` schedules metronome accents. `chokeOpenHat` silences the open hat.
+
+### 3.2 Transport timing model
+
+Let `anchorCtxTime` be the AudioContext time at which chart time equals `anchorSongTime` (and raw
+song time equals `anchorRawSong`), and `rate` the playback rate:
+
+```
+raw(t)  = anchorSongTime + max(0, t − anchorCtxTime) × rate
+song(t) = loop ? loop.startSec + mod(raw(t) − loop.startSec, loopLen) : raw(t)
+audioPos(t) = song(t) − chartOffsetSec
+```
+
+With no loop and an anchor at zero this is the specified form
+`songTime = (currentTime − anchorCtxTime) × playbackRate + chartOffsetSec` where `chartOffsetSec`
+is carried by the anchor song position. `setChartOffsetSec` shifts chart time while preserving live
+audio position; `setPlaybackRate` re-anchors at the current position (clamped `0.25..2.0`; the UI
+offers `0.5..1.25`).
+
+`play()` waits for `ensureAudioReady()`, picks a start position (loop-normalized or zero), starts with
+`START_LEAD_SEC = 0.06` lead, swaps in a fresh schedule bus, schedules the initial audio chunk and starts
+a 25 ms scheduler interval. `pause()` cancels transport audio and stores the position; `stop()` rewinds
+to zero; `seek()` re-anchors or moves the paused anchor. Re-anchors use `REANCHOR_LEAD_SEC = 0.035`.
+
+### 3.3 Lookahead scheduling and event synthesis
+
+The scheduler runs inside `AudioEngine`, not inside the worklet: every 25 ms (`tick`) it advances
+the event horizon by `EVENT_LOOKAHEAD_SEC = 0.15` s and spawns metronome clicks and guide hits on the
+current schedule bus using `ctxTimeForRaw(eventTime)`. In loop mode events inside `[A, B)` are
+scheduled for every loop pass. Adding/removing metronome or guide hits affects future events because
+`eventEnabled` is checked at spawn time. `Guide hits` plays the chart's pad pattern at reduced gain
+(`GUIDE_GAIN = 0.32`), useful for learning a groove.
+
+Buffer audio uses direct `AudioBufferSourceNode` scheduling, not worklet DSP:
+
+- Non-loop: one chunk covers `[anchorSongTime, songDuration)` at the current rate with 3.5 ms linear
+  fade-in/out.
+- Loop: the initial partial pass covers `[position, B)`; `scheduleLoopAudioPasses` queues full
+  `[A, B)` passes up to `AUDIO_LOOKAHEAD_SEC = 0.8` s ahead. Every chunk gets short edge fades so
+  starting, wrapping, re-anchoring and stopping never click.
+- Mapping from song time to buffer offset subtracts `chartOffsetSec`; late starts are trimmed forward
+  rather than played behind time.
+
+Loop wraps are detected in `tick` by comparing the mapped song time to the previous tick; when
+`mappedNow` jumps back by more than half the loop length, `{ type: "loop", timeSec, loop }` is emitted.
+Playback end in non-loop mode emits `state: paused` then `ended`.
+
+`performanceTimeToContextTime(perfMs)` converts a DOMHighResTimeStamp into AudioContext time;
+`performanceTimeToSongTime(perfMs)` maps it through the anchor, rate and loop wrap into chart time.
+The play page feeds that value to `HitDetector.press` so the judging formula applies on the chart
+timeline regardless of seeks, rate changes or wraps.
+
+### 3.4 Clock worklet and telemetry
+
+`clock-engine.worklet.ts` registers `velokit-clock-engine`. Its `process()` copies input to output
+channel by channel while computing peak and RMS, increments `framesProcessed`, and publishes
+telemetry. It performs no allocations in the render quantum: typed-array views, the fallback packet
+object and counters are pre-created at construction; only primitive writes, `Atomics` and copying
+happen per block.
+
+SharedArrayBuffer layout (64 bytes, from `workletProtocol.ts`):
+
+| Byte offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | Int32 | Seqlock sequence (odd while writing) |
+| 4 | Float32 | Output peak (linear) |
+| 8 | Float32 | Output RMS (linear) |
+| 12 | Int32 | Reserved |
+| 16 | Int32 | Sample rate (written once by the main thread) |
+| 20–31 | — | Padding |
+| 32 | BigInt64 | Total frames processed (`Atomics.store` / `Atomics.load`) |
+
+The worklet increments the sequence before and after writing peak/RMS/frames. The main thread reads
+the sequence, copies values, re-reads the sequence and accepts the snapshot only when both reads are
+even and equal (`getTelemetry`). This yields a lock-free consistent snapshot.
+
+When the page is not cross-origin isolated, `SharedArrayBuffer` is unavailable or construction fails,
+`init` carries `sab: null`; the worklet then posts a reused `{ type: "telemetry", frames, peak, rms,
+sampleRate }` packet every `reportIntervalBlocks = 12` quanta (about 32 ms at 48 kHz / 128 frames)
+through its MessagePort. `EngineTelemetry.clockSource` reports `"sab"`, `"message"` or `"none"` so the
+telemetry drawer shows which path is live.
+
+The engine estimates clock drift in `sampleClockDrift`: it keeps up to four seconds of `(performance.now(),
+ctx.currentTime)` samples while playing and reports `(Δctx − Δwall) / Δwall` in ppm once 0.75 s of
+history exists. `sampleQuantumUs = 1_000_000 / sampleRate`. `setMidiJitter` stores the MIDI bridge's
+current delivery-lag standard deviation for display.
+
+## 4. Judging (`apps/web/src/engine/HitDetector.ts`)
+
+`HitDetector` is deterministic and clock-injected: it never reads `performance.now()` or the
+AudioContext. Callers supply chart-timeline timestamps.
+
+- **Effective press:** `effectivePressSec = pressCtxTimeSec − (inputOffsetMs + audioOffsetMs) / 1000`.
+- **Delta:** `deltaMs = (effectivePressSec − note.timeSec) × 1000`.
+- **Windows:** `|deltaMs| ≤ 35` Perfect, `≤ 75` Great, `≤ 120` Good, otherwise Miss. A press can only
+  match a pending note on the same pad inside 120 ms; the nearest candidate wins, ties break toward the
+  earlier note. Unmatched presses increment `strayPresses` and emit a stray event.
+- **Auto-miss:** `advance(songTimeSec)` marks pending notes missed once `songTime > note.timeSec + 0.12`
+  (called from the page's animation-frame loop while playing).
+- **Scoring:** points 1000 / 750 / 400 / 0; weighted accuracy uses 1.0 / 0.75 / 0.4 / 0 with weights
+  divided by judged notes. Combo increments on hits, resets on misses.
+- **Telemetry aggregates:** average delta (hits only), rushing average (`delta < 0`), dragging average
+  (`delta > 0`), bias label thresholds at ±8 ms (`rushing` / `dragging` / `on-time` / `no-hits`),
+  per-pad hit/miss/grade/average statistics and per-bar accuracy buckets using the chart tempo map.
+- **Loop re-arm:** `resetRange(startSec, endSec)` re-arms every note inside the range, skips pending
+  notes before it and resets the active combo while keeping cumulative counters. `resetAt(t)` resets
+  everything and skips notes more than 120 ms before the start position. `loadChart` swaps charts.
+- Events are emitted synchronously to subscribers with the fresh summary. `createEmptySummary` supports
+  the idle UI state.
+
+Helpers `gradeForDelta`, `effectivePressTime`, `timingDeltaMs`, `TIMING_WINDOWS` are exported and
+covered by unit tests.
+
+## 5. Rendering strategy
+
+### 5.1 Canvas highway (`HighwayCanvas.tsx`)
+
+A single `<canvas>` sized to its wrapper by `ResizeObserver` (DPR capped at 2). One
+`requestAnimationFrame` loop clears, draws lane backgrounds, bar/beat gridlines, the visible note
+window, hit line, receptors, transient hit/miss pulses and the lane legend. Props are mirrored into
+refs; the render loop reads `getSongTime()` each frame, so re-rendering React never happens per frame.
+Notes are sorted, so visible notes and gridlines are found by binary search. A 2.5 s base lookahead
+scales with practice speed (clamped 1.25–3.2 s). Hit/miss effects are pushed imperatively via
+`HighwayHandle.pulse(pad, grade, deltaMs)` and fade over 460 ms; pulses are bounded to 40. Reduced
+motion shortens pulses to static flashes without expanding rings or floating labels.
+
+### 5.2 SVG kit (`DrumKitSvg.tsx`)
+
+A hand-built 720×500 SVG kit with gradients, filters and ten hit zones (kick, snare, closed and open
+hi-hat, three toms, two crashes, ride). Each pad is a focusable `role="button"` with pointer and
+keyboard handlers. Recoil and glow run through the Web Animations API on the pad group and its glow
+ellipse (`DrumKitHandle.pulse(pad, judgment, hand)`); the open hi-hat top cymbal translates 14 px when
+opened. The sticking badge updates only when a hit occurs. Reduced motion skips animations while
+still updating the badge and visuals.
+
+### 5.3 Transport, HUD and telemetry
+
+`TransportBar` is a controlled component: play/pause (Enter), stop, speed, A-B loop controls, chart
+offset, metronome/guide toggles, file pickers, calibration/MIDI/telemetry/export buttons. The time
+readout is a `<span>` whose `textContent` is written directly from the animation-frame loop; React
+never re-renders for the clock.
+
+On the play page, React state changes only on discrete events: engine state/seek/loop/ended events,
+detector judgments, settings edits, modal flags and file load results. The HUD (combo, score, accuracy,
+timing bias) derives from the latest `DetectorSummary`. `TelemetryPanel` polls `engine.getTelemetry()`
+at 4 Hz only while the drawer is open.
+
+## 6. Pages and shareable state
+
+- `/play` resolves its chart from URL parameters (`groove` or `custom`), then storage's
+  `activeChartId`, then the default starter groove. `speed`, `loop`, `a`, `b` and `pad` restore
+  practice speed, A-B loop state and the active pad-focus filter. Every change writes back through
+  `history.replaceState`, and "Copy share link" copies the current URL. A pad-focus filter uses
+  `filterChartByPad` to produce the practiced chart while keeping the full chart for export.
+- `/studio` hosts local audio decoding, the timeline editor, the experimental auto-chart worker and
+  the saved-chart library. Starting from a starter groove creates a remix copy with a fresh id so the
+  CC0 original stays untouched.
+- `/calibrate` mounts the same `CalibrationModal` (`variant="page"`) used as a modal in `/play`.
+- `/` is a static server component presenting the starter grooves and tooling.
+
+### 6.1 Calibration wizard
+
+`CalibrationModal` schedules triangle clicks on its own `AudioContext`: two warm-up beats, twelve
+target taps and six tail beats at 0.6 s spacing (100 BPM). Taps can come from Space, the Tap button,
+or any Web MIDI pad while the MIDI bridge is enabled. Each tap's AudioContext timestamp is matched to
+the nearest click within 250 ms; out-of-order or duplicate taps are ignored. The result is the trimmed
+mean (dropping fastest and slowest taps) of the deltas. The wizard then lets the user set input offset
+and recommends `audioOffsetMs = round(trimmedMean − inputOffsetMs)`, clamped to ±500 ms. Applying saves
+offsets and samples through `VeloKitStorage.saveCalibration`; the play page feeds them into the engine
+and detector immediately.
+
+## 7. Persistence (`apps/web/src/engine/Storage.ts`)
+
+`VeloKitStorage` wraps a `StorageLike` (defaults to `window.localStorage`, memory fallback in SSR or
+sandboxed contexts) under `STORAGE_KEY = "velokit.state.v1"`.
+
+Stored shape (`StorageStateV1`): `version: 1`, `settings` (audio/input offsets, keybinds, MIDI mapping,
+MIDI velocity scale, metronome, guide), `calibration` (offsets, samples with ISO timestamps,
+`updatedAt`), `customCharts` (max 100), `history` (max 100 practice sessions, newest first),
+`activeChartId`. Every load passes through `StorageStateSchema` (`.strict()` Zod). Invalid or
+unparseable payloads fall back to defaults rather than throwing.
+
+Legacy migration: if v1 is absent and any of `velokit:v0:state`, `velokit:v0:settings` or
+`velokit:v0:charts` exist, they are merged, migrated (`audioMs`/`inputMs`, `midiMap`, `velocity`,
+charts, history), persisted as v1 and the legacy keys are removed. `migrateStoredState` and
+`migrateV0State` are exported for tests. `exportStateJson` / `importStateJson` provide backup/restore.
+
+Practice sessions are saved when playback stops or ends if at least one note was judged, recording
+score, accuracy, counts, combo, bias averages, stray presses, speed and timestamps. Writes are
+best-effort during practice so a full quota never interrupts playing.
+
+## 8. MIDI (`apps/web/src/engine/MidiBridge.ts`)
+
+`MidiBridge` lazily requests `navigator.requestMIDIAccess({ sysex: false })` from a user gesture,
+enumerates inputs, tracks hot-plug via `onstatechange`, and filters by selected device id. Incoming
+note-on messages (velocity > 0, all channels) resolve to pads through the active mapping. Velocity is
+`raw / 127 × velocityScale`, clamped to 1. Delivery lag is `performance.now() − event.timeStamp`
+(sanitized to 0..250 ms) and the standard deviation of the last 24 lags is exposed as `jitterMs`.
+Learning mode redirects the next note-on to an assignment callback instead of a pad event. A bounded
+12-entry monitor records note-on, note-off and control-change messages.
+
+The bridge resolves event timestamps to AudioContext time through a clock provider registered by the
+play page (`ctx.currentTime + (perf − performance.now()) / 1000`). When no device or permission exists,
+`MidiBridgeState` reports `unsupported`, `denied`, `idle` or `requesting` with a readable error; the
+calibration wizard and MIDI Learn modal show these inline and keyboard control stays fully usable.
+
+## 9. MIDI file import
+
+Two independent parsers implement the same rules:
+
+- `apps/web/src/engine/midiFile.ts` (pure TypeScript, used by `/play`)
+- `crates/velokit-dsp/src/midi.rs` (Rust, exposed natively and through `midi_to_chart_json`)
+
+They parse Standard MIDI Files Format 0/1 (Format 2 rejected), PPQN timing (SMPTE rejected), running
+status, VLQ deltas, tempo meta events (with accumulation across tempo changes), time signatures and
+channel-10 note-ons; velocity-0 note-ons count as note-offs. Notes map to pads through the General
+MIDI percussion map, same-tick collisions are resolved deterministically, duration is the last hit
+plus a trailing tail, and the result is validated against the Chart v1 contract. Errors carry typed
+codes (`MidiError` / `MidiImportError`) such as `TRUNCATED`, `INVALID_VLQ`, `TEMPO_RANGE`,
+`NO_PERCUSSION`, `TOO_MANY_NOTES`. Imported charts are saved to local storage as custom charts.
+
+## 10. Experimental auto-chart pipeline
+
+The worker (`apps/web/src/workers/autoChart.worker.ts`) accepts `{ type: "analyze", requestId,
+samples, sampleRate, bpm, stepsPerBeat, sensitivity, minGapSec }`. It first tries to load
+`/wasm/velokit_dsp.js` and call `detect_onsets_json`. If the WASM package is missing or returns an error
+envelope, it runs the pure-TypeScript FFT mirror:
+
+1. Frame size 1024 (2048 if sample rate ≥ 64 kHz), hop = frame/4, Hann window.
+2. Radix-2 FFT per frame; magnitude spectrum.
+3. Log-magnitude spectral flux (positive differences of `ln(1 + mag)`) summed globally and across five
+   bands: 30–160 Hz, 160–400 Hz, 400–2500 Hz, 2500–6000 Hz, 6000–16000 Hz. Band flux is normalized by
+   the number of bins in the band.
+4. Peak picking: local maxima above a global noise floor (3.5% of peak flux divided by sensitivity),
+   above `median × 1.75 / sensitivity + noiseFloor`, with a minimum spacing (`minGapSec`, default
+   60 ms); within a gap the stronger peak wins.
+5. Velocity from peak strength relative to the 95th percentile; strength normalized to the global peak.
+6. Pad guess from band weights, choosing among kick, snare, closed hi-hat, tom_high, tom_mid, tom_floor
+   (cymbals other than closed hi-hat are never guessed).
+7. Optional tempo estimation (autocorrelation of the flux envelope, 60–180 BPM lags, Gaussian prior
+   around 118 BPM) when `bpm = 0`.
+8. Optional quantization to `stepsPerBeat` grid slots (`0` disables), keeping the strongest onset per
+   `(slot, pad)`.
+
+The worker posts bounded progress updates and finishes with `{ type: "result", result }` where
+`result.experimental === true` and `result.warning` carries the explicit approximate-transcription
+notice. `/studio` caps input at the first 180 s, decodes files locally with `OfflineAudioContext`
+(48 kHz working rate for analysis), extracts up to 90 waveform peaks per second (capped at 4096
+buckets) for the timeline strip, shows the warning before and after running, and
+requires the user to apply hits explicitly. On apply, notes are clamped to the chart duration,
+same-pad collisions within 12 ms are skipped, and the result goes through `validateChart`. The Rust
+and TypeScript detectors share the warning text, frame/hop rules, bands and classification weights,
+and the Rust tests pin synthetic-hit detection behaviour.
+
+## 11. Rendering the timeline (`ChartTimelineEditor.tsx`)
+
+The editor renders a left column of ten pad labels (click a label to arm Add mode for that pad) and a
+horizontally scrollable canvas area: a waveform strip on its own canvas, a bar-number ruler, and
+absolutely positioned gridlines and note buttons. Zoom is 40–320 px/s; snap divisions are 1/4, 1/8,
+1/16, 1/32, 1/8T and 1/16T; grid density is bounded at 6000 lines and thins automatically at low zoom.
+Every mutation builds a candidate chart and runs `validateChart`; invalid edits surface an inline
+error and leave state untouched. Selecting a note exposes pad, sticking, time (with grid nudge
+buttons and ←/→ keys), velocity, accent and delete (Delete/Backspace).
+
+## 12. Rust crate (`crates/velokit-dsp`)
+
+Modules:
+
+- `schema.rs` — serde mirror of the Chart v1 types, pad registry defaults, limits and default
+  mappings.
+- `validate.rs` — structural + semantic validation producing `ValidationReport { valid, errors }`
+  and `validate_json` distinguishing parse errors from invalid charts.
+- `midi.rs` — SMF parser and `midi_to_chart` returning `Result<Chart, MidiError>`.
+- `onset.rs` — Hann STFT spectral flux, adaptive peak picking with local medians, heuristic pad
+  classification, autocorrelation tempo estimation, grid quantization, `transcribe_to_json`.
+- `wasm.rs` — three `#[wasm_bindgen]` exports returning JSON envelopes: `validate_chart_json`,
+  `midi_to_chart_json`, `detect_onsets_json`. Invalid arguments produce structured errors
+  (`INVALID_SAMPLE_RATE`, `EMPTY_AUDIO`, `INVALID_BPM`, …) rather than panics.
+
+The crate forbids `unwrap()` on parsing paths, compiles clean under
+`cargo clippy --workspace --all-targets -- -D warnings`, and is formatted with `cargo fmt`.
+
+## 13. Build and asset pipeline
+
+- `apps/web/scripts/build-worklets.mjs` bundles the worklet with esbuild (IIFE, ES2022, browser
+  platform) into `public/worklets/clock-engine.worklet.js`; it runs on `predev` and `prebuild`.
+- `packages/chart-schema` builds declaration-only output into `dist/` with `tsc -p tsconfig.build.json`.
+- `pnpm wasm:build` runs `wasm-pack build crates/velokit-dsp --target web --out-dir pkg --release`
+  followed by `scripts/copy-wasm.mjs`, which copies `pkg/` into `apps/web/public/wasm/`. Both
+  directories are git-ignored.
+- `next.config.ts` adds COOP/COEP/CORP only when `VELOKIT_ENABLE_SAB=1`; always sends `nosniff`,
+  referrer policy, `X-Frame-Options: SAMEORIGIN` and a permissions policy that allows MIDI for self
+  and disables microphone, camera and geolocation. Worklet files are revalidated; WASM files are
+  cached immutably.
+- Turborepo orders builds (`^build`) and caches outputs (`.next/**`, `dist/**`).
+
+## 14. Testing map
+
+| Layer | Location | Covers |
+| --- | --- | --- |
+| Schema/timing | `packages/chart-schema/src/__tests__/schema.test.ts` | Zod validation, normalization, overlaps, beat/time conversions, grid snapping, starter grooves, serialization, filtering, note ids |
+| Judging | `apps/web/src/__tests__/HitDetector.test.ts` | Formula, window boundaries, stray presses, auto-miss, loop re-arm, summaries, bias |
+| Storage | `apps/web/src/__tests__/Storage.test.ts` | Defaults, validation, v0 migration, calibration, settings, charts, history limits, backup round-trip |
+| Rust DSP | `crates/velokit-dsp/tests/dsp_tests.rs` | Schema serde round-trips, validation parity, MIDI parsing edge cases, onset detection on synthetic audio, quantization, WASM JSON envelopes |
+| Browser | `apps/web/e2e/*.spec.ts` | Landing, play URL state, keyboard trigger, telemetry drawer, studio timeline + save, calibration wizard save, live playback + worklet telemetry + A-B loop wrap, local WAV decode + worker fallback + apply hits |
+
+## 15. Known limits and residual risks
+
+- Audio requires a user gesture to unlock; browsers differ in how strictly they enforce this after a
+  fresh AudioContext.
+- Web MIDI is not exposed by Firefox and depends on version/permission in Safari.
+- `SharedArrayBuffer` telemetry requires COOP/COEP (`VELOKIT_ENABLE_SAB=1`); the default deployment
+  runs on the MessagePort fallback.
+- The auto-chart detector is intentionally simple. Dense mixes, cymbal wash and stereo cancellation in
+  the mono mixdown reduce accuracy; cymbals beyond closed hi-hat are never inferred.
+- Local audio buffers are not persisted; saved charts that reference local files ask for the file
+  again on reload.
+- Clock drift is estimated from `performance.now()` vs. `currentTime` over a four-second window and is
+  informational, not used to correct scheduling.
