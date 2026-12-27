@@ -288,7 +288,8 @@ function registerIpc() {
 }
 
 function configurePermissions() {
-  const allowed = new Set(["midi", "midiSysex"]);
+  // clipboard-read powers the Studio's "Paste & chart" button; only the local app origin is allowed.
+  const allowed = new Set(["midi", "midiSysex", "clipboard-read"]);
   session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
     return allowed.has(permission) && isLocalOrigin(requestingOrigin);
   });
@@ -313,6 +314,9 @@ function createWindow(origin) {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
+      // Playback timers and the highway's requestAnimationFrame loop keep full speed even when
+      // another window covers VeloKit; audio never waits on an occluded renderer.
+      backgroundThrottling: false,
       additionalArguments: [`--velokit-app-version=${app.getVersion()}`],
     },
   });
@@ -335,7 +339,9 @@ function createWindow(origin) {
     mainWindow = null;
   });
 
-  void mainWindow.loadURL(origin);
+  // The desktop app opens on the plain-language Start here page instead of the website landing.
+  const startUrl = `${origin.replace(/\/+$/, "")}/start`;
+  void mainWindow.loadURL(process.env.VELOKIT_START_URL || startUrl);
 }
 
 async function boot() {

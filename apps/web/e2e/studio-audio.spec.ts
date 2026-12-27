@@ -11,7 +11,11 @@ function collectPageErrors(page: Page): string[] {
   return errors;
 }
 
-/** Builds a 3.2 s 16-bit mono WAV with three percussive clicks at 0.6 s, 1.5 s and 2.4 s. */
+/**
+ * Builds a 3.2 s 16-bit mono WAV with three noise-led percussive hits at 0.6 s, 1.5 s
+ * and 2.4 s. The short noise burst plus low body passes the detector's broadband
+ * percussion gate, the same way a real snare or kick attack does.
+ */
 function buildClickTrackWav(): Buffer {
   const sampleRate = 22_050;
   const seconds = 3.2;
@@ -29,7 +33,7 @@ function buildClickTrackWav(): Buffer {
       const noise = ((seed >>> 8) & 0xffff) / 0x7fff - 1;
       const bodyFrequency = hitIndex === 2 ? 70 : 190;
       const body = Math.sin(2 * Math.PI * bodyFrequency * t);
-      samples[start + index] = 0.72 * envelope * (body * 0.65 + noise * 0.55);
+      samples[start + index] = 0.72 * envelope * (body * 0.3 + noise * 0.85);
     }
   });
 

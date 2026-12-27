@@ -17,6 +17,7 @@ export interface TransportBarProps {
   offsetMs: number;
   metronome: boolean;
   guide: boolean;
+  countIn: boolean;
   audioName: string | null;
   telemetryOpen: boolean;
   onPlayPause: () => void;
@@ -28,6 +29,7 @@ export interface TransportBarProps {
   onOffsetChange: (offsetMs: number) => void;
   onToggleMetronome: () => void;
   onToggleGuide: () => void;
+  onToggleCountIn: () => void;
   onAudioUpload: (file: File) => void;
   onMidiImport: (file: File) => void;
   onOpenCalibration: () => void;
@@ -101,6 +103,7 @@ export function TransportBar({
   offsetMs,
   metronome,
   guide,
+  countIn,
   audioName,
   telemetryOpen,
   onPlayPause,
@@ -112,6 +115,7 @@ export function TransportBar({
   onOffsetChange,
   onToggleMetronome,
   onToggleGuide,
+  onToggleCountIn,
   onAudioUpload,
   onMidiImport,
   onOpenCalibration,
@@ -279,8 +283,18 @@ export function TransportBar({
               className={`btn btn-chip${guide ? " is-active" : ""}`}
               onClick={onToggleGuide}
               aria-pressed={guide}
+              title="Synthetic drum hits that play the chart notes for you (off by default on recorded songs)"
             >
               Guide hits
+            </button>
+            <button
+              type="button"
+              className={`btn btn-chip${countIn ? " is-active" : ""}`}
+              onClick={onToggleCountIn}
+              aria-pressed={countIn}
+              title="Play four metronome clicks before a fresh start from the top"
+            >
+              Count-in
             </button>
             <button
               type="button"

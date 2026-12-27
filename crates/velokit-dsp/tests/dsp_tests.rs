@@ -551,6 +551,38 @@ fn onset_detector_finds_three_synthetic_hits_and_classifies_them() {
 }
 
 #[test]
+fn onset_detector_rejects_tonal_notes_without_drums() {
+    let sample_rate = 44_100u32;
+    let mut samples = vec![0.0f32; (3.0 * sample_rate as f32) as usize];
+    let notes = [220.0f32, 277.18, 329.63, 440.0, 329.63, 277.18, 220.0];
+    for (index, frequency) in notes.iter().enumerate() {
+        let start = ((0.2 + index as f32 * 0.35) * sample_rate as f32) as usize;
+        let length = (0.32 * sample_rate as f32) as usize;
+        for offset in 0..length {
+            let t = offset as f32 / sample_rate as f32;
+            let envelope = (1.0 - (-t * 220.0).exp()) * (-t * 3.0).exp();
+            let tone: f32 = (1..=6)
+                .map(|harmonic| {
+                    let partial = 2.0 * std::f32::consts::PI * frequency * harmonic as f32 * t;
+                    partial.sin() / harmonic as f32
+                })
+                .sum();
+            if let Some(slot) = samples.get_mut(start + offset) {
+                *slot += 0.25 * envelope * tone;
+            }
+        }
+    }
+    let detection = detect_onsets(&samples, sample_rate, 0.0, 4, OnsetOptions::default());
+    // Seven tonal notes used to produce seven chart hits; the percussion gate may leave
+    // at most a stray edge transient, never a drum pattern.
+    assert!(
+        detection.onsets.len() <= 1,
+        "tonal notes must not be charted as drums: {:?}",
+        detection.onsets
+    );
+}
+
+#[test]
 fn onset_detection_handles_empty_audio_and_auto_bpm() {
     let empty = detect_onsets(&[], 44_100, 0.0, 4, OnsetOptions::default());
     assert!(empty.onsets.is_empty());

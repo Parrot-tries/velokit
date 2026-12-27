@@ -1,9 +1,12 @@
 //! Experimental local auto-charting DSP.
 //!
 //! Pipeline: Hann-windowed STFT -> log-magnitude spectral flux across five bands ->
-//! adaptive local-median peak picking -> heuristic pad classification -> optional
-//! beat-grid quantization. This is deliberately simple and deterministic. It is an
-//! approximate transcription aid, not a source-separation or transcription model.
+//! adaptive local-median peak picking -> spectral-flatness percussion gate ->
+//! normalized-band heuristic pad classification -> optional beat-grid quantization.
+//! This is deliberately simple and deterministic. It is an approximate transcription
+//! aid, not a source-separation or transcription model. The percussion gate keeps
+//! broadband, noise-like drum attacks and fast-decaying low-frequency kicks, so tonal
+//! instruments such as pianos, strings and vocals alone do not produce drum hits.
 
 use crate::schema::DrumPad;
 use serde::{Deserialize, Serialize};
@@ -11,6 +14,17 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 pub const EXPERIMENTAL_WARNING: &str = "Experimental approximate transcription: onset timing is quantized to the FFT hop grid and pad guesses use five coarse spectral bands. Review and edit every hit before practice.";
+
+/// Minimum spectral flatness at a peak for a broadband percussive attack, scaled by
+/// sensitivity. Tonal instruments (piano, strings, voices) sit far below this.
+const MIN_ATTACK_FLATNESS: f32 = 0.06;
+/// Drums stay noise-like for the next 50 ms; plucked and struck strings turn tonal
+/// immediately after the pick attack, so their flatness collapses.
+const MIN_TAIL_FLATNESS: f32 = 0.06;
+/// Ratio of high-band (2.5-16 kHz) to mid-band (0.4-2.5 kHz) energy 40 ms after the
+/// attack. Drum noise rings on in the highs; string overtones ring in the mids.
+const MIN_TAIL_HIGH_TO_MID: f32 = 0.12;
+const FLATNESS_EPSILON: f32 = 1e-6;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnsetCandidate {
@@ -143,22 +157,41 @@ fn band_for_bin(bin: usize, frame_size: usize, sample_rate: u32) -> Option<usize
     }
 }
 
-/// Heuristic five-band pad classifier. Returns a canonical pad for an onset's band flux.
-fn classify_bands(bands: [f32; 5]) -> DrumPad {
-    let [low, low_mid, mid, high_mid, high] = bands;
+/// Heuristic five-band pad classifier. Each band's mean flux is divided by the
+/// 90th percentile of that band across the detected peaks, so wide high-frequency
+/// bands no longer dominate every hit and snare labels. Returns a canonical pad
+/// for an onset's normalized band flux.
+fn classify_bands(bands: [f32; 5], scale: [f32; 5]) -> DrumPad {
+    let low = bands[0] / scale[0].max(1e-3);
+    let low_mid = bands[1] / scale[1].max(1e-3);
+    let mid = bands[2] / scale[2].max(1e-3);
+    let high_mid = bands[3] / scale[3].max(1e-3);
+    let high = bands[4] / scale[4].max(1e-3);
     let scores: [(DrumPad, f32); 6] = [
-        (DrumPad::Kick, low * 1.0 + low_mid * 0.1),
-        (DrumPad::TomFloor, low_mid * 0.9 + low * 0.25 + mid * 0.06),
+        (
+            DrumPad::Kick,
+            low * 1.35 + low_mid * 0.3 - high_mid * 0.05 - high * 0.1,
+        ),
+        (
+            DrumPad::TomFloor,
+            low_mid * 1.0 + low * 0.1 + mid * 0.1 - high_mid * 0.25 - high * 0.3,
+        ),
         (
             DrumPad::TomMid,
-            low_mid * 0.4 + mid * 0.72 + low * 0.08 + high_mid * 0.08,
+            low_mid * 0.35 + mid * 0.95 - high_mid * 0.15 - high * 0.3,
         ),
-        (DrumPad::TomHigh, mid * 0.72 + high_mid * 0.25),
+        (
+            DrumPad::TomHigh,
+            mid * 0.9 + low_mid * 0.1 + high_mid * 0.1 - low * 0.2 - high * 0.2,
+        ),
         (
             DrumPad::Snare,
-            low_mid * 0.5 + mid * 0.65 + high_mid * 1.1 + high * 0.55,
+            low_mid * 0.45 + mid * 0.8 + high_mid * 0.65 + high * 0.3,
         ),
-        (DrumPad::HihatClosed, high * 0.95 + high_mid * 0.42),
+        (
+            DrumPad::HihatClosed,
+            high * 1.0 + high_mid * 0.45 - low_mid * 0.1 - low * 0.05,
+        ),
     ];
     scores
         .iter()
@@ -322,6 +355,8 @@ pub fn detect_onsets(
 
     let mut flux_history = vec![0.0f32; frame_count];
     let mut band_history = vec![[0.0f32; 5]; frame_count];
+    let mut band_level_history = vec![[0.0f32; 5]; frame_count];
+    let mut flat_history = vec![0.0f32; frame_count];
 
     for frame in 0..frame_count {
         let start = frame * hop_size;
@@ -337,21 +372,41 @@ pub fn detect_onsets(
 
         let mut total_flux = 0.0f32;
         let mut bands = [0.0f32; 5];
+        let mut band_mag = [0.0f32; 5];
+        let mut flat_log_sum = 0.0f32;
+        let mut flat_mag_sum = 0.0f32;
+        let mut flat_count = 0u32;
         for bin in 1..bins {
-            let current = (1.0 + magnitudes[bin]).ln();
+            let magnitude = magnitudes[bin];
+            let band = band_for_bin(bin, frame_size, sample_rate);
+            let current = (1.0 + magnitude).ln();
             let previous = (1.0 + previous_magnitudes[bin]).ln();
             let difference = (current - previous).max(0.0);
             if difference > 0.0 {
                 total_flux += difference;
-                if let Some(band) = band_for_bin(bin, frame_size, sample_rate) {
-                    bands[band] += difference;
+                if let Some(index) = band {
+                    bands[index] += difference;
                 }
+            }
+            if let Some(index) = band {
+                band_mag[index] += magnitude * magnitude;
+                let tolerant = magnitude + FLATNESS_EPSILON;
+                flat_log_sum += tolerant.ln();
+                flat_mag_sum += tolerant;
+                flat_count += 1;
             }
         }
         for band in 0..5 {
             let count = band_bins[band].max(1) as f32;
             bands[band] /= count;
+            band_level_history[frame][band] = (band_mag[band] / count).sqrt();
         }
+        flat_history[frame] = if flat_count > 0 && flat_mag_sum > 0.0 {
+            let count = flat_count as f32;
+            (flat_log_sum / count).exp() / (flat_mag_sum / count)
+        } else {
+            0.0
+        };
         flux_history[frame] = total_flux;
         band_history[frame] = bands;
         std::mem::swap(&mut previous_magnitudes, &mut magnitudes);
@@ -413,8 +468,103 @@ pub fn detect_onsets(
         peaks.push(Peak { frame, flux: value });
     }
 
+    // Percussion gate. A drum attack is broadband and noise-like (high spectral flatness),
+    // and it stays noise-like for the next 50 ms while string attacks turn tonal at once.
+    // Its high-band noise also rings on longer than its mid-band body (high/mid energy
+    // ratio 40 ms later). Pianos, plucked strings and voices fail these checks, which keeps
+    // drumless tracks free of synthetic drum hits. An isolated, click-less kick drum is the
+    // exception: its energy sits in the low band, so accept it separately when it dominates
+    // the flux, jumps sharply above the preceding level and decays quickly.
+    let flatness_scale = 1.0 / sensitivity.sqrt();
+    let min_attack_flatness = (MIN_ATTACK_FLATNESS * flatness_scale).clamp(0.03, 0.40);
+    let min_tail_flatness = (MIN_TAIL_FLATNESS * flatness_scale).clamp(0.03, 0.40);
+    let tail_flat_offset = ((0.05 * frame_rate).round() as usize).max(1);
+    let tail_ratio_offset = ((0.04 * frame_rate).round() as usize).max(1);
+    let decay_frames = ((0.10 * frame_rate).round() as usize).max(1);
+    let pre_frames = ((0.03 * frame_rate).round() as usize).max(1);
+    let band_energy = |index: usize, band: usize| -> f32 {
+        let level = band_level_history
+            .get(index)
+            .map(|levels| levels[band])
+            .unwrap_or(0.0);
+        level * level * band_bins[band] as f32
+    };
+    peaks.retain(|peak| {
+        let frame = peak.frame;
+        let attack_flatness = flat_history.get(frame).copied().unwrap_or(0.0);
+        if attack_flatness >= min_attack_flatness {
+            let tail_start = (frame + tail_flat_offset).min(frame_count - 1);
+            let tail_flatness = (tail_start..(tail_start + 3).min(frame_count))
+                .filter_map(|index| flat_history.get(index).copied())
+                .fold(0.0f32, f32::max);
+            let ratio_start = (frame + tail_ratio_offset).min(frame_count - 1);
+            let high_to_mid = (ratio_start..(ratio_start + 3).min(frame_count))
+                .map(|index| {
+                    let high = band_energy(index, 3) + band_energy(index, 4);
+                    let mid = band_energy(index, 2);
+                    high / (mid + 1e-9)
+                })
+                .fold(0.0f32, f32::max);
+            if tail_flatness >= min_tail_flatness && high_to_mid >= MIN_TAIL_HIGH_TO_MID {
+                return true;
+            }
+        }
+        let bands = band_history.get(frame).copied().unwrap_or([0.0; 5]);
+        let low_flux = bands[0];
+        let other_flux = bands[1] + bands[2] + bands[3] + bands[4];
+        if low_flux < 0.15 / sensitivity || low_flux < other_flux * 0.8 {
+            return false;
+        }
+        let peak_level = (frame..(frame + 3).min(frame_count))
+            .map(|index| {
+                band_level_history
+                    .get(index)
+                    .map(|levels| levels[0])
+                    .unwrap_or(0.0)
+            })
+            .fold(0.0f32, f32::max);
+        let tail_start = (frame + decay_frames).min(frame_count - 1);
+        let tail_level = (tail_start..(tail_start + 3).min(frame_count))
+            .map(|index| {
+                band_level_history
+                    .get(index)
+                    .map(|levels| levels[0])
+                    .unwrap_or(0.0)
+            })
+            .fold(0.0f32, f32::max);
+        let pre_start = frame.saturating_sub(pre_frames);
+        let pre_count = (frame - pre_start).max(1) as f32;
+        let pre_level = (pre_start..frame)
+            .map(|index| {
+                band_level_history
+                    .get(index)
+                    .map(|levels| levels[0])
+                    .unwrap_or(0.0)
+            })
+            .sum::<f32>()
+            / pre_count;
+        peak_level > 0.0 && peak_level >= 1.8 * pre_level && tail_level <= 0.45 * peak_level
+    });
+
     if peaks.is_empty() {
-        return empty(estimated_bpm);
+        return empty(if bpm.is_finite() && bpm > 0.0 {
+            Some(bpm)
+        } else {
+            None
+        });
+    }
+
+    let mut band_scale = [1.0f32; 5];
+    for band in 0..5 {
+        let mut values: Vec<f32> = peaks
+            .iter()
+            .map(|peak| band_history[peak.frame][band])
+            .collect();
+        values.sort_by(|a, b| a.total_cmp(b));
+        let index = (((values.len() as f32) * 0.90).ceil() as usize)
+            .saturating_sub(1)
+            .min(values.len() - 1);
+        band_scale[band] = values.get(index).copied().unwrap_or(0.0).max(1e-3);
     }
 
     let mut sorted_flux: Vec<f32> = peaks.iter().map(|peak| peak.flux).collect();
@@ -436,7 +586,7 @@ pub fn detect_onsets(
             let time_sec =
                 (center_sample as f64 / f64::from(sample_rate)).clamp(0.0, f64::from(duration_sec));
             let bands = band_history.get(peak.frame).copied().unwrap_or([0.0; 5]);
-            let pad = classify_bands(bands);
+            let pad = classify_bands(bands, band_scale);
             let normalized = (peak.flux / p95).clamp(0.0, 1.25) / 1.25;
             let velocity = (0.38 + 0.62 * normalized.sqrt()).clamp(0.0, 1.0);
             OnsetCandidate {

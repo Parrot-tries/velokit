@@ -54,6 +54,8 @@ interface Notice {
 const MAX_AUDIO_BYTES = 200 * 1024 * 1024;
 const MAX_MIDI_BYTES = 5 * 1024 * 1024;
 const DEFAULT_GROOVE_ID = "pocket-backbeat";
+const EASY_SPEED = 0.65;
+const COUNT_IN_KEY = "velokit.count-in.v1";
 const SPEED_OPTIONS: readonly number[] = PRACTICE_SPEEDS;
 const PAD_ORDER: readonly DrumPadId[] = DRUM_PAD_IDS;
 
@@ -102,6 +104,7 @@ function PlayStudio() {
 
   const queryGroove = searchParams.get("groove");
   const queryCustom = searchParams.get("custom");
+  const queryEasy = searchParams.get("easy") === "1";
   const querySpeedRaw = parseFiniteNumber(searchParams.get("speed"));
   const queryPad = searchParams.get("pad");
   const queryLoop = searchParams.get("loop") === "1";
@@ -124,7 +127,11 @@ function PlayStudio() {
   const [settings, setSettings] = useState<VeloKitSettings>(() => createDefaultSettings());
   const [transportState, setTransportState] = useState<TransportState>("stopped");
   const [speed, setSpeed] = useState<number>(() =>
-    querySpeedRaw !== null && SPEED_OPTIONS.includes(querySpeedRaw) ? querySpeedRaw : 1,
+    querySpeedRaw !== null && SPEED_OPTIONS.includes(querySpeedRaw)
+      ? querySpeedRaw
+      : queryEasy
+        ? EASY_SPEED
+        : 1,
   );
   const [chartOffsetMs, setChartOffsetMs] = useState<number>(() => baseChart.audio.offsetMs);
   const [loopEnabled, setLoopEnabled] = useState<boolean>(queryLoop);
@@ -145,6 +152,15 @@ function PlayStudio() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [midiSummary, setMidiSummary] = useState("Keyboard ready");
   const [shareCopied, setShareCopied] = useState(false);
+  const [countInEnabled, setCountInEnabled] = useState(true);
+  const [countIn, setCountIn] = useState({
+    active: false,
+    beatsRemaining: 0,
+    beatsTotal: 4,
+  });
+  // Recorded/imported songs start with synthetic guide hits off so VeloKit never
+  // layers drums over a track that has none. Starter grooves keep the stored setting.
+  const [audioGuide, setAudioGuide] = useState(false);
 
   const engineRef = useRef<AudioEngine | null>(null);
   const detectorRef = useRef<HitDetector | null>(null);
@@ -156,6 +172,10 @@ function PlayStudio() {
     () => filterChartByPad(baseChart, activePadFilter),
     [baseChart, activePadFilter],
   );
+  const chartHasRecordedAudio = baseChart.audio.mode !== "synth";
+  const effectiveGuide = chartHasRecordedAudio ? audioGuide : settings.guide;
+  const easyMode =
+    speed === EASY_SPEED && settings.metronome && (chartHasRecordedAudio || settings.guide);
   const practiceChartRef = useRef(practiceChart);
   practiceChartRef.current = practiceChart;
   const settingsRef = useRef(settings);
@@ -260,6 +280,14 @@ function PlayStudio() {
       highwayRef.current?.clearPulses();
       return;
     }
+    if (event.type === "countin") {
+      setCountIn({
+        active: event.active,
+        beatsRemaining: event.beatsRemaining,
+        beatsTotal: event.beatsTotal,
+      });
+      return;
+    }
     if (event.type === "ended") {
       finalizeSessionRef.current();
       sessionStartRef.current = null;
@@ -292,7 +320,7 @@ function PlayStudio() {
       const pressSongTime = engine.performanceTimeToSongTime(pressTime);
       engine.triggerPad(pad, velocity);
       const detector = detectorRef.current;
-      if (engine.isPlaying() && detector) {
+      if (engine.isPlaying() && detector && !engine.isCountingIn()) {
         const result = detector.press(pad, pressSongTime, engine.getSongTime(), velocity);
         if (!result.matched) kitRef.current?.pulse(pad);
       } else {
@@ -365,7 +393,18 @@ function PlayStudio() {
   // Hydrate persisted settings + resolve the chart requested in the URL.
   useEffect(() => {
     const stored = storage.load();
-    setSettings(stored.settings);
+    if (queryEasy) {
+      // Easy mode links are self-contained: the slow speed, guide hits and metronome always apply.
+      storage.updateSettings({ guide: true, metronome: true });
+      setSettings({ ...stored.settings, guide: true, metronome: true });
+    } else {
+      setSettings(stored.settings);
+    }
+    try {
+      setCountInEnabled(window.localStorage.getItem(COUNT_IN_KEY) !== "0");
+    } catch {
+      // Storage can throw in private mode; keep the default count-in on.
+    }
     setCustomCharts(stored.customCharts);
 
     let resolved: VeloKitChart = practiceChartRef.current;
@@ -470,7 +509,8 @@ function PlayStudio() {
       inputOffsetMs: settings.inputOffsetMs,
     });
     engine.setMetronome(settings.metronome);
-    engine.setGuide(settings.guide);
+    engine.setGuide(effectiveGuide);
+    engine.setCountInBeats(countInEnabled ? 4 : 0);
     engine.setPlaybackRate(speed);
     detector?.setOffsets({
       audioOffsetMs: settings.audioOffsetMs,
@@ -478,7 +518,7 @@ function PlayStudio() {
     });
     midiBridge.setMapping(settings.midiMapping);
     midiBridge.setVelocityScale(settings.midiVelocityScale);
-  }, [settings, speed]);
+  }, [settings, speed, effectiveGuide, countInEnabled]);
 
   // Load remote chart audio when a chart declares audio.mode === "url".
   const urlAudioKey =
@@ -615,7 +655,7 @@ function PlayStudio() {
       const engine = engineRef.current;
       if (!engine) return;
       const songTime = engine.getSongTime();
-      if (engine.isPlaying()) {
+      if (engine.isPlaying() && !engine.isCountingIn()) {
         detectorRef.current?.advance(songTime);
       }
       const display = timeDisplayRef.current;
@@ -661,6 +701,7 @@ function PlayStudio() {
     setLoopStartSec(null);
     setLoopEndSec(null);
     setAudioName(null);
+    setAudioGuide(false);
     setNotice(null);
     engineRef.current?.setAudioBuffer(null);
   }, []);
@@ -696,6 +737,43 @@ function PlayStudio() {
   const handleSpeedChange = useCallback((value: number) => {
     if (!Number.isFinite(value)) return;
     setSpeed(value);
+  }, []);
+
+  const handleToggleEasy = useCallback(() => {
+    if (easyMode) {
+      setSpeed(1);
+      setNotice({ tone: "info", text: "Easy mode off — back to 1× speed." });
+      return;
+    }
+    setSpeed(EASY_SPEED);
+    if (chartHasRecordedAudio) {
+      // Keep synthetic guide hits out of recorded songs; the metronome is enough of a guide.
+      storage.updateSettings({ metronome: true });
+      setSettings({ ...settings, metronome: true });
+      setNotice({
+        tone: "info",
+        text: "Easy mode on — 0.65× speed and metronome. Guide hits stay off for recorded audio; turn them on under Sound if you want a synth demo.",
+      });
+    } else {
+      storage.updateSettings({ guide: true, metronome: true });
+      setSettings({ ...settings, guide: true, metronome: true });
+      setNotice({
+        tone: "info",
+        text: "Easy mode on — 0.65× speed, guide hits and metronome. Press Play or Enter when you are ready.",
+      });
+    }
+  }, [chartHasRecordedAudio, easyMode, settings, storage]);
+
+  const handleToggleCountIn = useCallback(() => {
+    setCountInEnabled((current) => {
+      const next = !current;
+      try {
+        window.localStorage.setItem(COUNT_IN_KEY, next ? "1" : "0");
+      } catch {
+        // Storage failure only affects persistence between visits.
+      }
+      return next;
+    });
   }, []);
 
   const handleToggleLoop = useCallback(() => {
@@ -759,12 +837,16 @@ function PlayStudio() {
   }, [storage]);
 
   const handleToggleGuide = useCallback(() => {
+    if (chartHasRecordedAudio) {
+      setAudioGuide((current) => !current);
+      return;
+    }
     setSettings((current) => {
       const guide = !current.guide;
       storage.updateSettings({ guide });
       return { ...current, guide };
     });
-  }, [storage]);
+  }, [chartHasRecordedAudio, storage]);
 
   const handleAudioUpload = useCallback((file: File) => {
     if (file.size > MAX_AUDIO_BYTES) {
@@ -966,12 +1048,16 @@ function PlayStudio() {
           <span className="eyebrow">Practice studio</span>
           <h1>{baseChart.title}</h1>
           <p>
-            Hit the falling notes when they cross the amber line with your keyboard, Web MIDI kit,
-            or by tapping the pads. Enter starts and pauses; every keybind is shown under each lane.
-            Timing judges after subtracting your calibrated input + audio offsets.
+            Press a lane&apos;s key when its block crosses the amber line — each lane shows which key
+            to use, and you can also tap the drum kit on screen. Press Enter to start or pause. New
+            here? Turn on Easy mode for a slower speed with the metronome, and guide hits on starter
+            grooves.
           </p>
         </div>
         <div className="button-row">
+          <Link href="/start" className="btn btn-chip">
+            Start guide
+          </Link>
           <button type="button" className="btn btn-chip" onClick={handleCopyShare}>
             {shareCopied ? "Link copied ✓" : "Copy share link"}
           </button>
@@ -980,6 +1066,49 @@ function PlayStudio() {
           </Link>
         </div>
       </div>
+
+      <section
+        className={`beginner-bar${easyMode ? " is-easy" : ""}`}
+        aria-label="How to play"
+      >
+        <ol className="beginner-steps">
+          <li>
+            <span className="beginner-num" aria-hidden="true">
+              1
+            </span>
+            <span>
+              <strong>Press Play or Enter.</strong> You get four count-in clicks, then the drums
+              and metronome start.
+            </span>
+          </li>
+          <li>
+            <span className="beginner-num" aria-hidden="true">
+              2
+            </span>
+            <span>
+              <strong>Hit the key on each block</strong> as it crosses the amber line. Space = kick,
+              F = snare, D = closed hi-hat.
+            </span>
+          </li>
+          <li>
+            <span className="beginner-num" aria-hidden="true">
+              3
+            </span>
+            <span>
+              <strong>Start slow.</strong> Easy mode sets 0.65× speed and the metronome; starter
+              grooves also turn guide hits on.
+            </span>
+          </li>
+        </ol>
+        <button
+          type="button"
+          className={`btn beginner-toggle${easyMode ? " btn-primary" : " btn-chip"}`}
+          aria-pressed={easyMode}
+          onClick={handleToggleEasy}
+        >
+          {easyMode ? "Easy mode: On" : "Easy mode: Off"}
+        </button>
+      </section>
 
       <div className="play-toolbar" role="group" aria-label="Chart selection and focus">
         <label className="toolbar-field">
@@ -1079,21 +1208,27 @@ function PlayStudio() {
         <div className="play-stage">
           <div className="play-column">
             <div className="play-hud" aria-label="Live score summary">
-              <div className="hud-cell hud-combo">
+              <div
+                className="hud-cell hud-combo"
+                title="Combo: notes hit in a row. Stray: a key press with no block nearby."
+              >
                 <span>Combo</span>
                 <strong>{summary.combo}</strong>
                 <small>
                   max {summary.maxCombo} · {summary.strayPresses} stray
                 </small>
               </div>
-              <div className="hud-cell">
+              <div className="hud-cell" title="Score grows with accurate hits.">
                 <span>Score</span>
                 <strong>{summary.score.toLocaleString("en-US")}</strong>
                 <small>
                   {judged} / {summary.totalNotes} judged
                 </small>
               </div>
-              <div className="hud-cell">
+              <div
+                className="hud-cell"
+                title="Accuracy: share of notes you hit. P = Perfect, G = Great, OK = Good, M = Miss."
+              >
                 <span>Accuracy</span>
                 <strong>{accuracyText}</strong>
                 <small>
@@ -1101,22 +1236,36 @@ function PlayStudio() {
                   {summary.counts.good} · M {summary.counts.miss}
                 </small>
               </div>
-              <div className="hud-cell hud-bias">
+              <div
+                className="hud-cell hud-bias"
+                title="Timing bias: early means rushing, late means dragging. Calibration fixes a steady offset."
+              >
                 <span>Timing bias</span>
                 <strong className={`bias-${summary.biasLabel}`}>{biasText}</strong>
                 <small>{averageText}</small>
               </div>
             </div>
 
-            <HighwayCanvas
-              ref={highwayRef}
-              chart={practiceChart}
-              getSongTime={getSongTime}
-              isPlaying={transportState === "playing"}
-              speed={speed}
-              activePad={activePadFilter}
-              keyHints={keyHints}
-            />
+            <div className="highway-stage">
+              <HighwayCanvas
+                ref={highwayRef}
+                chart={practiceChart}
+                getSongTime={getSongTime}
+                isPlaying={transportState === "playing"}
+                speed={speed}
+                activePad={activePadFilter}
+                keyHints={keyHints}
+              />
+              {countIn.active ? (
+                <div className="count-in-overlay" role="status" aria-live="assertive">
+                  <span className="count-in-label">Count-in</span>
+                  <span className="count-in-number">{countIn.beatsRemaining}</span>
+                  <span className="count-in-hint">
+                    {countIn.beatsRemaining} of {countIn.beatsTotal} beats until the first note
+                  </span>
+                </div>
+              ) : null}
+            </div>
 
             <TransportBar
               chartTitle={baseChart.title}
@@ -1130,7 +1279,8 @@ function PlayStudio() {
               loopEndSec={loopEndSec}
               offsetMs={chartOffsetMs}
               metronome={settings.metronome}
-              guide={settings.guide}
+              guide={effectiveGuide}
+              countIn={countInEnabled}
               audioName={audioName}
               telemetryOpen={telemetryOpen}
               onPlayPause={handlePlayPause}
@@ -1142,6 +1292,7 @@ function PlayStudio() {
               onOffsetChange={handleOffsetChange}
               onToggleMetronome={handleToggleMetronome}
               onToggleGuide={handleToggleGuide}
+              onToggleCountIn={handleToggleCountIn}
               onAudioUpload={handleAudioUpload}
               onMidiImport={handleMidiImport}
               onOpenCalibration={() => setCalibrationOpen(true)}

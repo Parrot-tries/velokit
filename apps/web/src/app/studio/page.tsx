@@ -912,7 +912,7 @@ function ChartStudio() {
     );
   }, [audioInfo, startAnalysis]);
 
-  const handleYouTubeImport = useCallback(async () => {
+  const handleYouTubeImport = useCallback(async (overrideUrl?: string) => {
     if (!desktopBridge) {
       setYoutubeError(
         "YouTube import runs in the VeloKit Windows desktop app. In a browser tab, use Choose audio file below.",
@@ -920,7 +920,7 @@ function ChartStudio() {
       return;
     }
     if (youtubeBusy) return;
-    const rawUrl = youtubeUrl.trim();
+    const rawUrl = (typeof overrideUrl === "string" ? overrideUrl : youtubeUrl).trim();
     if (!rawUrl) {
       setYoutubeError("Paste a YouTube video link first.");
       return;
@@ -1060,6 +1060,34 @@ function ChartStudio() {
     }
   }, [desktopBridge, youtubeBusy, youtubeUrl, resetAnalysis, startAnalysis, storage]);
 
+  const handlePasteAndImport = useCallback(async () => {
+    if (!desktopBridge || youtubeBusy || decoding) return;
+    let text = "";
+    try {
+      text = (await navigator.clipboard.readText()).trim();
+    } catch {
+      setYoutubeError(
+        "Could not read the clipboard. Click the link box and paste with Ctrl+V instead.",
+      );
+      return;
+    }
+    if (!text) {
+      setYoutubeError("The clipboard is empty. Copy a YouTube link first, or paste it with Ctrl+V.");
+      return;
+    }
+    const looksLikeLink =
+      /^https?:\/\//i.test(text) || /^(www\.)?(youtube\.com|youtu\.be)\//i.test(text);
+    if (!looksLikeLink) {
+      setYoutubeError(
+        "The clipboard does not look like a link. Copy the video address from your browser and press Paste & chart again.",
+      );
+      return;
+    }
+    setYoutubeUrl(text);
+    if (youtubeError) setYoutubeError(null);
+    await handleYouTubeImport(text);
+  }, [decoding, desktopBridge, handleYouTubeImport, youtubeBusy, youtubeError]);
+
   const handleCancelAnalysis = useCallback(() => {
     pendingAutoApplyRef.current = false;
     workerRef.current?.terminate();
@@ -1147,9 +1175,9 @@ function ChartStudio() {
           <span className="eyebrow">Chart studio</span>
           <h1>Build a chart on the waveform timeline</h1>
           <p>
-            Drop in a local recording, line up the grid, place notes by hand or start from the
-            experimental auto-chart worker, then save the result to this browser and practice it
-            on the falling-note highway. Local audio never leaves your machine.
+            Turn a song into a playable drum chart without reading music. Paste a YouTube link in
+            the Windows app or choose an audio file, let auto-chart place the first hits, then press
+            Open in Play — no editing needed to start. Nothing you load here leaves your machine.
           </p>
         </div>
         <div className="button-row">
@@ -1191,6 +1219,22 @@ function ChartStudio() {
           </button>
         </div>
       ) : null}
+
+      <div className="studio-quickstart" role="note" aria-label="Quick start for new users">
+        <strong>New here? The easy path:</strong>
+        <ol>
+          <li>
+            {desktopBridge
+              ? "Paste a YouTube link with Paste & chart, or choose an audio file."
+              : "Choose an audio file, or drag it into the box."}
+          </li>
+          <li>
+            Wait for auto-chart to finish
+            {desktopBridge ? " (it starts by itself after a link import)" : ", then press Run auto-chart"}.
+          </li>
+          <li>Press Open in Play. You can fix wrong pad labels later, or just start playing.</li>
+        </ol>
+      </div>
 
       <div className="studio-layout">
         <div className="studio-main">
@@ -1293,6 +1337,15 @@ function ChartStudio() {
                   aria-label="YouTube video link"
                 />
                 <button
+                  type="button"
+                  className="btn btn-chip"
+                  onClick={() => void handlePasteAndImport()}
+                  disabled={!desktopBridge || youtubeBusy || decoding}
+                  title="Read a copied YouTube link from your clipboard and start the import right away"
+                >
+                  Paste &amp; chart
+                </button>
+                <button
                   type="submit"
                   className="btn btn-primary"
                   disabled={!desktopBridge || youtubeBusy || decoding}
@@ -1300,6 +1353,12 @@ function ChartStudio() {
                   {youtubeBusy ? "Importing…" : "Import & chart"}
                 </button>
               </form>
+              {desktopBridge ? (
+                <p className="field-hint">
+                  Copy the video&apos;s address in your browser, then press <strong>Paste &amp; chart</strong> —
+                  or paste it into the box with Ctrl+V. A public video up to 15 minutes works best.
+                </p>
+              ) : null}
               {!desktopBridge ? (
                 <p className="field-hint">
                   Running in a browser tab.{" "}

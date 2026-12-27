@@ -31,6 +31,7 @@ export const viewport: Viewport = {
 
 const NAV_ITEMS = [
   { href: "/", label: "Home" },
+  { href: "/start", label: "Start here" },
   { href: "/play", label: "Play" },
   { href: "/studio", label: "Studio" },
   { href: "/calibrate", label: "Calibrate" },

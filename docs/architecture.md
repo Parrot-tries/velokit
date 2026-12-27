@@ -18,9 +18,10 @@ Tooling: pnpm workspaces + Turborepo (`build`, `typecheck`, `test`, `dev` tasks)
 (`strict`, `noUncheckedIndexedAccess`, `noImplicitOverride`, `noFallthroughCasesInSwitch`), Vitest for
 unit tests, Playwright (Chromium) for end-to-end tests, Cargo workspace for Rust.
 
-The web app renders four static routes: `/`, `/play`, `/studio`, `/calibrate`. There are no API routes
-and no server-side data. `next.config.ts` sets `transpilePackages: ["@velokit/chart-schema"]` and
-applies security headers (plus optional COOP/COEP when `VELOKIT_ENABLE_SAB=1`).
+The web app renders five static routes: `/`, `/start`, `/play`, `/studio`, `/calibrate`. The desktop
+shell opens `/start` by default (`VELOKIT_START_URL` overrides it). There are no API routes and no
+server-side data. `next.config.ts` sets `transpilePackages: ["@velokit/chart-schema"]` and applies
+security headers (plus optional COOP/COEP when `VELOKIT_ENABLE_SAB=1`).
 
 ## 2. Chart contract (`packages/chart-schema`)
 
@@ -99,7 +100,21 @@ the event horizon by `EVENT_LOOKAHEAD_SEC = 0.15` s and spawns metronome clicks 
 current schedule bus using `ctxTimeForRaw(eventTime)`. In loop mode events inside `[A, B)` are
 scheduled for every loop pass. Adding/removing metronome or guide hits affects future events because
 `eventEnabled` is checked at spawn time. `Guide hits` plays the chart's pad pattern at reduced gain
-(`GUIDE_GAIN = 0.32`), useful for learning a groove.
+(`GUIDE_GAIN = 0.32`), useful for learning a groove. Play keeps guide hits off by default for recorded
+audio (`audio.mode !== "synth"`) so synthetic hits are never layered on a song; starter grooves follow
+the stored setting.
+
+### 3.4 Count-in
+
+`AudioEngine.setCountInBeats` stores the pre-roll length (default 4, `0` disables). On a fresh
+`play()` from the top with a pending count-in, the engine schedules `countInBeats` accented/plain
+`triggerClick` events on the schedule bus at `60 / bpm / playbackRate` spacing, sets
+`anchorCtxTime = now + START_LEAD_SEC + countInBeats * beatSec`, and emits a `countin` event with the
+beats remaining. Because the chart/audio anchors sit after the pre-roll, the first audio chunk and
+chart note land exactly when the count-in ends, and the highway clock stays at zero. `isCountingIn()`
+makes Play skip hit judging and miss sweeps during the pre-roll. Pausing during the count-in re-arms
+it for the next Play; resuming from a pause mid-song or seeking skips it. The `Count-in` chip under
+Sound persists the choice in `localStorage` (`velokit.count-in.v1`).
 
 Buffer audio uses direct `AudioBufferSourceNode` scheduling, not worklet DSP:
 
@@ -304,13 +319,21 @@ envelope, it runs the pure-TypeScript FFT mirror:
 4. Peak picking: local maxima above a global noise floor (3.5% of peak flux divided by sensitivity),
    above `median × 1.75 / sensitivity + noiseFloor`, with a minimum spacing (`minGapSec`, default
    60 ms); within a gap the stronger peak wins.
-5. Velocity from peak strength relative to the 95th percentile; strength normalized to the global peak.
-6. Pad guess from band weights, choosing among kick, snare, closed hi-hat, tom_high, tom_mid, tom_floor
-   (cymbals other than closed hi-hat are never guessed).
-7. Optional tempo estimation (autocorrelation of the flux envelope, 60–180 BPM lags, Gaussian prior
+5. Percussion gate (same constants in Rust and TypeScript): a peak is kept when its spectral flatness
+   over 30–16000 Hz is at least `0.06 / sqrt(sensitivity)`, the maximum flatness 50–75 ms later is
+   also at least that threshold, and the high-band (2.5–16 kHz) to mid-band (0.4–2.5 kHz) energy
+   ratio 40 ms later is at least `0.12`. Tonal onsets from piano, plucked strings and voices fail
+   these checks. A second branch accepts an isolated, click-less kick when low-band flux dominates
+   by 0.8× and exceeds `0.15 / sensitivity`, the low-band level jumps 1.8× over the preceding 30 ms
+   and falls to 45% or less 100 ms later.
+6. Each band's flux is divided by its 90th percentile across the kept peaks before classification.
+7. Velocity from peak strength relative to the 95th percentile; strength normalized to the global peak.
+8. Pad guess from normalized band weights, choosing among kick, snare, closed hi-hat, tom_high,
+   tom_mid, tom_floor (cymbals other than closed hi-hat are never guessed).
+9. Optional tempo estimation (autocorrelation of the flux envelope, 60–180 BPM lags, Gaussian prior
    around 118 BPM) when `bpm = 0`.
-8. Optional quantization to `stepsPerBeat` grid slots (`0` disables), keeping the strongest onset per
-   `(slot, pad)`.
+10. Optional quantization to `stepsPerBeat` grid slots (`0` disables), keeping the strongest onset per
+    `(slot, pad)`.
 
 The worker posts bounded progress updates and finishes with `{ type: "result", result }` where
 `result.experimental === true` and `result.warning` carries the explicit approximate-transcription
@@ -341,8 +364,9 @@ Modules:
 - `validate.rs` — structural + semantic validation producing `ValidationReport { valid, errors }`
   and `validate_json` distinguishing parse errors from invalid charts.
 - `midi.rs` — SMF parser and `midi_to_chart` returning `Result<Chart, MidiError>`.
-- `onset.rs` — Hann STFT spectral flux, adaptive peak picking with local medians, heuristic pad
-  classification, autocorrelation tempo estimation, grid quantization, `transcribe_to_json`.
+- `onset.rs` — Hann STFT spectral flux, adaptive peak picking with local medians, spectral-flatness
+  percussion gate, normalized-band pad classification, autocorrelation tempo estimation, grid
+  quantization, `transcribe_to_json`.
 - `wasm.rs` — three `#[wasm_bindgen]` exports returning JSON envelopes: `validate_chart_json`,
   `midi_to_chart_json`, `detect_onsets_json`. Invalid arguments produce structured errors
   (`INVALID_SAMPLE_RATE`, `EMPTY_AUDIO`, `INVALID_BPM`, …) rather than panics.

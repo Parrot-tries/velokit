@@ -14,6 +14,23 @@ are no longer around. Work through the matching section below.
   `SharedArrayBuffer ring telemetry` and the status pill `worklet online`.
 - **Muted tab or system output.** VeloKit does not control OS output routing.
 
+## Playback starts with four clicks
+
+That is the count-in: four metronome beats at the chart tempo (scaled by practice speed) before the
+first block and audio sample. The highway shows a Count-in overlay with the beats remaining. To skip
+it, turn off the **Count-in** chip under Sound; the choice is remembered. Resuming after a pause
+mid-song never replays the count-in.
+
+## Extra drums on a song with no drums
+
+- **Guide hits** are synthetic drum sounds that play the chart notes. They start **off** for recorded
+  audio (local files and YouTube imports) so VeloKit does not add drums to a drumless track; check
+  the **Guide hits** button under Sound is off. Starter grooves keep their own setting.
+- If the song truly has no drums and auto-chart still placed a few hits, the detector's percussion
+  gate kept a few sharp transients (clicks, plucks, consonants). Delete them on the Studio timeline,
+  or raise **Minimum gap** / lower **Sensitivity** and run auto-chart again. A handful of stray hits
+  in a drumless recording is expected from an approximate detector.
+
 ## The clock worklet is offline ("worklet idle")
 
 The engine always inserts a clock/telemetry worklet at `/worklets/clock-engine.worklet.js`. If the file
@@ -84,7 +101,9 @@ fully functional — nothing else needs the WASM module.
 ## Auto-chart finds too few or too many hits
 
 It is an approximate detector: Hann STFT → log-magnitude spectral flux → adaptive peak pick →
-heuristic band classification. Adjust the controls and rerun:
+broadband percussion gate (rejects tonal notes such as piano or plucked strings) → normalized-band
+classification. Songs or sections without drums should produce few or no candidate hits. Adjust the
+controls and rerun:
 
 - **Too few hits:** raise Sensitivity (0.25×–4×), lower the Minimum gap (40 ms), or set Grid snap to
   "No snapping" to keep every raw onset. Very compressed or quiet mixes may need a louder source.

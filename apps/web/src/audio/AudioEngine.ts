@@ -41,6 +41,7 @@ export type EngineEvent =
   | { type: "state"; state: TransportState; songTimeSec: number }
   | { type: "seek"; songTimeSec: number }
   | { type: "loop"; timeSec: number; loop: LoopRegion }
+  | { type: "countin"; active: boolean; beatsRemaining: number; beatsTotal: number }
   | { type: "ended"; songTimeSec: number };
 
 export type EngineListener = (event: EngineEvent) => void;
@@ -137,6 +138,14 @@ export class AudioEngine {
   private scheduledRawUntil = 0;
   private audioLoopCursorRaw = 0;
 
+  private countInBeats = 4;
+  private pendingCountIn = true;
+  private countInActive = false;
+  private countInTotal = 4;
+  private countInBeatSec = 0.5;
+  private countInEndCtx = 0;
+  private countInReportedRemaining = -1;
+
   private schedulerId: ReturnType<typeof setInterval> | null = null;
   private audioChunks = new Set<AudioChunk>();
   private listeners = new Set<EngineListener>();
@@ -167,6 +176,25 @@ export class AudioEngine {
     return this.state === "playing";
   }
 
+  /** True while the pre-roll count-in clicks are playing and the chart has not started. */
+  isCountingIn(): boolean {
+    return this.countInActive;
+  }
+
+  getCountInBeats(): number {
+    return this.countInBeats;
+  }
+
+  /** Number of metronome beats before a fresh start. Zero disables the count-in. */
+  setCountInBeats(beats: number): void {
+    this.countInBeats = isFiniteNumber(beats) ? Math.round(clamp(beats, 0, 8)) : 4;
+    if (this.countInBeats === 0 && this.countInActive) {
+      this.pendingCountIn = false;
+      this.finishCountIn(true);
+      this.reanchor(this.getSongTime(), REANCHOR_LEAD_SEC);
+    }
+  }
+
   getPlaybackRate(): number {
     return this.playbackRate;
   }
@@ -191,6 +219,8 @@ export class AudioEngine {
   setChart(chart: VeloKitChart | null): void {
     this.cancelTransportAudio();
     this.stopScheduler();
+    this.finishCountIn(true);
+    this.pendingCountIn = true;
     this.chart = chart;
     this.loop = null;
     this.anchorSongTime = 0;
@@ -417,9 +447,38 @@ export class AudioEngine {
     }
     start = clamp(start, 0, Math.max(0, this.songDuration - 0.001));
 
+    // A four-beat metronome count-in runs before a fresh start from time zero, so a
+    // learner hears the pulse and sees the countdown before the first drum/note arrives.
+    // Resuming from a pause mid-song skips the count-in; pausing during a count-in keeps
+    // it pending so the next Play starts the count again.
+    const useCountIn =
+      this.pendingCountIn && this.countInBeats > 0 && start <= 0.001 && this.chart !== null;
+    this.pendingCountIn = false;
+
     this.replaceScheduleBus();
     this.cancelAudioChunks();
-    this.anchorCtxTime = ctx.currentTime + START_LEAD_SEC;
+    const leadStart = ctx.currentTime + START_LEAD_SEC;
+    let countInDuration = 0;
+    this.countInActive = false;
+    if (useCountIn && this.chart) {
+      const bpm = clamp(this.chart.tempo.bpm, 20, 400);
+      const total = this.countInBeats;
+      // Clicks follow the practice speed so the count-in pulse matches the slowed chart.
+      const beatSec = 60 / bpm / this.playbackRate;
+      countInDuration = total * beatSec;
+      this.countInTotal = total;
+      this.countInBeatSec = beatSec;
+      this.countInEndCtx = leadStart + countInDuration;
+      this.countInActive = true;
+      this.countInReportedRemaining = total;
+      if (this.synth && this.scheduleBus) {
+        for (let index = 0; index < total; index += 1) {
+          this.synth.triggerClick(leadStart + index * beatSec, index === 0, this.scheduleBus);
+        }
+      }
+      this.emit({ type: "countin", active: true, beatsRemaining: total, beatsTotal: total });
+    }
+    this.anchorCtxTime = leadStart + countInDuration;
     this.anchorSongTime = start;
     this.anchorRawSong = start;
     this.lastMappedSong = start;
@@ -434,9 +493,49 @@ export class AudioEngine {
     this.scheduleWindow();
   }
 
+  private finishCountIn(notify: boolean): void {
+    if (!this.countInActive) return;
+    this.countInActive = false;
+    this.countInReportedRemaining = -1;
+    if (notify) {
+      this.emit({
+        type: "countin",
+        active: false,
+        beatsRemaining: 0,
+        beatsTotal: this.countInTotal,
+      });
+    }
+  }
+
+  private updateCountIn(nowCtx: number): void {
+    if (!this.countInActive) return;
+    if (nowCtx >= this.countInEndCtx - 0.005) {
+      this.finishCountIn(true);
+      return;
+    }
+    const remaining = clamp(
+      Math.ceil((this.countInEndCtx - nowCtx) / this.countInBeatSec),
+      1,
+      this.countInTotal,
+    );
+    if (remaining !== this.countInReportedRemaining) {
+      this.countInReportedRemaining = remaining;
+      this.emit({
+        type: "countin",
+        active: true,
+        beatsRemaining: remaining,
+        beatsTotal: this.countInTotal,
+      });
+    }
+  }
+
   pause(): void {
     if (this.state !== "playing" || !this.ctx) return;
     const position = clamp(this.getSongTime(), 0, this.songDuration);
+    if (this.countInActive) {
+      this.pendingCountIn = true;
+    }
+    this.finishCountIn(true);
     this.cancelTransportAudio();
     this.stopScheduler();
     this.state = "paused";
@@ -447,6 +546,8 @@ export class AudioEngine {
   }
 
   stop(): void {
+    this.finishCountIn(true);
+    this.pendingCountIn = true;
     this.cancelTransportAudio();
     this.stopScheduler();
     this.state = "stopped";
@@ -724,6 +825,10 @@ export class AudioEngine {
     }
     let start = clamp(targetSongSec, 0, Math.max(0, this.songDuration - 0.001));
     if (this.loop) start = this.normalizeLoopPosition(start);
+    if (this.countInActive) {
+      this.pendingCountIn = false;
+      this.finishCountIn(true);
+    }
     this.replaceScheduleBus();
     this.cancelAudioChunks();
     this.anchorCtxTime = ctx.currentTime + leadSec;
@@ -760,6 +865,7 @@ export class AudioEngine {
     if (!ctx || this.state !== "playing" || this.disposed) return;
     const nowCtx = ctx.currentTime;
     this.sampleClockDrift(nowCtx);
+    this.updateCountIn(nowCtx);
     this.scheduleLoopAudioPasses(nowCtx);
     this.scheduleWindow(nowCtx);
 
@@ -983,7 +1089,10 @@ export class AudioEngine {
 
   private finishPlayback(): void {
     const end = this.songDuration;
-    this.cancelTransportAudio();
+    this.finishCountIn(true);
+    this.pendingCountIn = true;
+    this.cancelAudioChunks();
+    this.replaceScheduleBus();
     this.stopScheduler();
     this.state = "paused";
     this.anchorSongTime = end;

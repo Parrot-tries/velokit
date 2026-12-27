@@ -1,11 +1,11 @@
-﻿import Link from "next/link";
+import Link from "next/link";
 import {
   STARTER_GROOVES,
   STARTER_GROOVE_BLURBS,
   countBars,
 } from "@velokit/chart-schema";
 
-const APP_VERSION = "1.1.1";
+const APP_VERSION = "1.2.0";
 const REPO_URL = "https://github.com/Parrot-tries/velokit";
 const RELEASES_URL = `${REPO_URL}/releases`;
 const DOCS_URL = `${REPO_URL}/tree/main/docs`;
@@ -27,15 +27,15 @@ const DOWNLOAD_STEPS = [
   },
   {
     step: "03",
-    title: "Open Studio and paste a YouTube link",
+    title: "Paste a YouTube link, or start easy",
     body:
-      "Use a public youtube.com/watch?v=â€¦ or youtu.be/â€¦ link, then press Import & chart. The app fetches the audio on this machine with yt-dlp, decodes it, caches it and starts the auto-chart worker.",
+      "VeloKit opens on a Start here page. Choose Import a YouTube link, paste a public youtube.com/watch?v=… or youtu.be/… address and press Paste & chart — VeloKit fetches the audio on this machine, caches it and auto-charts it. New to drumming? Choose Start easy instead.",
   },
   {
     step: "04",
-    title: "Review the hits, open in Play",
+    title: "Press Open in Play and follow the blocks",
     body:
-      "Fix any pad labels on the timeline, then press Open in Play. The chart is saved automatically and the audio preloads from the local cache, so there is no second upload. Pasting the same link again reopens the saved chart with no download.",
+      "You do not have to edit hits first. The chart is saved automatically, the audio preloads from the local cache and a four-beat count-in plays before anything starts. Easy mode starts at 0.65× speed with the metronome on; guide hits stay off by default for recorded songs, so VeloKit never adds drums to a track that has none. Pasting the same link again reopens the saved chart with no download.",
   },
   {
     step: "05",
@@ -119,25 +119,25 @@ const ARCHITECTURE_HIGHLIGHTS = [
 const QUICK_START = [
   {
     step: "Step 1",
-    title: "Calibrate your setup",
+    title: "Press one key to start",
     body:
-      "Run the guided tap test so VeloKit learns your audio output lag and input latency. Takes about thirty seconds with a space bar or MIDI pad.",
-    href: "/calibrate",
-    linkLabel: "Open calibration wizard",
+      "Open Easy mode: 0.65× speed, guide hits and the metronome are already on. Press Enter, then hit Space each time a kick block crosses the amber line. Miss one? Nothing bad happens — keep going.",
+    href: "/play?easy=1&groove=pocket-backbeat",
+    linkLabel: "Start easy — Pocket Backbeat",
   },
   {
     step: "Step 2",
-    title: "Pick a starter groove",
+    title: "Slow down and loop the tricky part",
     body:
-      "Four CC0 grooves span beginner pocket to linear fills. Slow them down, arm an A-B loop over two bars, and turn on the metronome or guide hits.",
-    href: "/play",
-    linkLabel: "Open practice studio",
+      "Use the speed menu and the A-B loop buttons to repeat two bars until they feel natural. Calibration is optional: try it later if the score feels slightly early or late. The game plays fine without it.",
+    href: "/start",
+    linkLabel: "Read the 3-step guide",
   },
   {
     step: "Step 3",
-    title: "Make a chart your own",
+    title: "Bring your own song",
     body:
-      "In the Windows app, paste a YouTube link to fetch and auto-chart the audio. Everywhere else, upload a local drum recording in Studio, run the auto-chart worker, fix hits on the timeline, then save and practice it in Play.",
+      "In the Windows app, paste a YouTube link in Studio and press Paste & chart. VeloKit fetches the audio, places a first set of hits, saves the chart and caches the audio for Play. Pasting the same link again never downloads it twice.",
     href: "/studio",
     linkLabel: "Open chart studio",
   },
@@ -162,7 +162,7 @@ const REPO_FACTS = [
   ["56", "TypeScript unit tests"],
   ["19", "Rust DSP tests"],
   ["7", "Desktop shell unit tests"],
-  ["9", "Playwright browser checks"],
+  ["12", "Playwright browser checks"],
 ] as const;
 
 function HeroHighway() {
@@ -259,7 +259,7 @@ function HeroHighway() {
         letterSpacing="0.08em"
         fill="#f2b23e"
       >
-        PERFECT âˆ’4 ms
+        PERFECT −4 ms
       </text>
 
       <rect x="0" y="304" width="560" height="32" fill="#12100c" />
@@ -272,7 +272,7 @@ function HeroHighway() {
         letterSpacing="0.1em"
         fill="#f1ecdf"
       >
-        FALLING-NOTE HIGHWAY Â· 10 LANES
+        FALLING-NOTE HIGHWAY · 10 LANES
       </text>
       <text
         x="548"
@@ -284,7 +284,7 @@ function HeroHighway() {
         letterSpacing="0.1em"
         fill="#f2b23e"
       >
-        BAR 5 Â· 92 BPM Â· 4/4
+        BAR 5 · 92 BPM · 4/4
       </text>
     </svg>
   );
@@ -295,21 +295,21 @@ export default function LandingPage() {
     <div className="landing">
       <div className="lp-wrap">
         <div className="lp-rail">
-          <span>VeloKit â€” open-source drum practice studio</span>
-          <span>Next.js 16 Â· Rust DSP Â· Web Audio Â· Web MIDI</span>
+          <span>VeloKit — open-source drum practice studio</span>
+          <span>Next.js 16 · Rust DSP · Web Audio · Web MIDI</span>
         </div>
 
         <section className="hero" aria-labelledby="hero-title">
           <div className="hero-copy">
-            <span className="lp-stamp">Open source Â· MIT license Â· v{APP_VERSION}</span>
+            <span className="lp-stamp">Open source · MIT license · v{APP_VERSION}</span>
             <h1 id="hero-title" className="hero-title">
               Learn drums on a <em>falling-note highway</em> built for real practice.
             </h1>
             <p className="hero-lede">
-              VeloKit is a rhythm game and a practice studio in one. Play along with a click-accurate
-              AudioWorklet clock, a canvas note highway and a playable ten-piece SVG kit through your
-              keyboard or Web MIDI drums. Then slow it down, loop two bars, read your timing bias and
-              build charts from local audio, MIDI files or a pasted YouTube link in the Windows app.
+              VeloKit turns any song into a drum game you can practise at your own speed. Hit the key
+              on each falling block — no drum kit, no music reading, no account. Start with four free
+              grooves in Easy mode, or paste a YouTube link in the Windows app and VeloKit builds a
+              first chart for you, caches the audio and opens it in Play.
             </p>
             <div className="hero-actions">
               <a
@@ -320,14 +320,14 @@ export default function LandingPage() {
               >
                 Download for Windows
               </a>
-              <Link href="/play" className="btn btn-chip btn-lg">
-                Start practicing
+              <Link href="/play?easy=1&groove=pocket-backbeat" className="btn btn-chip btn-lg">
+                Start easy in your browser
+              </Link>
+              <Link href="/start" className="btn btn-ghost btn-lg">
+                Start here — 3 steps
               </Link>
               <Link href="/studio" className="btn btn-ghost btn-lg">
                 Open chart studio
-              </Link>
-              <Link href="/calibrate" className="btn btn-ghost btn-lg">
-                Calibrate latency
               </Link>
             </div>
             <div className="hero-stats">
@@ -336,7 +336,7 @@ export default function LandingPage() {
                 <span>kick to ride</span>
               </div>
               <div className="hero-stat">
-                <strong>Â±35 ms</strong>
+                <strong>±35 ms</strong>
                 <span>perfect window</span>
               </div>
               <div className="hero-stat">
@@ -352,8 +352,8 @@ export default function LandingPage() {
 
           <div className="hero-visual">
             <div className="figure-head">
-              <span>Fig. 01 â€” Practice highway</span>
-              <span>Pocket Backbeat Â· 92 BPM</span>
+              <span>Fig. 01 — Practice highway</span>
+              <span>Pocket Backbeat · 92 BPM</span>
             </div>
             <HeroHighway />
             <ul className="pad-ledger" aria-label="Default keyboard mapping for the ten pads">
@@ -372,7 +372,7 @@ export default function LandingPage() {
       <section className="landing-section" id="download" aria-labelledby="download-title">
         <div className="lp-wrap">
           <div className="section-head">
-            <span className="eyebrow">Windows desktop app Â· v{APP_VERSION}</span>
+            <span className="eyebrow">Windows desktop app · v{APP_VERSION}</span>
             <h2 id="download-title">Install it, paste a YouTube link, get a chart</h2>
             <p>
               The Windows app wraps the same Studio in a desktop window, serves it from 127.0.0.1
@@ -384,7 +384,7 @@ export default function LandingPage() {
             <div className="dl-panel">
               <div className="repo-panel-head">
                 <span>Download</span>
-                <span>Windows 10/11 Â· x64</span>
+                <span>Windows 10/11 · x64</span>
               </div>
               <div className="dl-body">
                 <a
@@ -412,7 +412,7 @@ export default function LandingPage() {
                     <strong>Portable</strong> one exe, no install step, same app and local server
                   </li>
                   <li>
-                    <strong>Unsigned build</strong> SmartScreen may say â€œWindows protected your PCâ€:
+                    <strong>Unsigned build</strong> SmartScreen may say “Windows protected your PC”:
                     More info, then Run anyway
                   </li>
                   <li>
@@ -422,10 +422,11 @@ export default function LandingPage() {
                 </ul>
                 <p className="dl-note">
                   Recognition is a best-effort estimate, not a studio transcription. The detector
-                  snaps onsets to a phase-aligned grid and labels pads from five frequency bands, so
-                  ghost notes, toms and cymbal bleed still need a pass on the timeline before you
-                  save. Timing during play uses pre-decoded audio and calibrated offsets, so no
-                  download or network delay touches a hit.
+                  keeps sharp, noise-like drum attacks (tonal-only songs such as solo piano usually
+                  produce few or no hits), snaps onsets to a phase-aligned grid and labels pads from
+                  five frequency bands, so ghost notes, toms and cymbal bleed still need a pass on
+                  the timeline before you save. Timing during play uses pre-decoded audio and
+                  calibrated offsets, so no download or network delay touches a hit.
                 </p>
               </div>
             </div>
@@ -468,7 +469,7 @@ export default function LandingPage() {
                 <h3>{item.title}</h3>
                 <p>{item.body}</p>
                 <Link href={item.href} className="text-link">
-                  {item.linkLabel} â†’
+                  {item.linkLabel} →
                 </Link>
               </article>
             ))}
@@ -498,7 +499,7 @@ export default function LandingPage() {
                     <span className={`difficulty-pill diff-${groove.difficulty}`}>
                       {groove.difficulty}
                     </span>
-                    <span className="groove-tempo">{groove.tempo.bpm} BPM Â· 4/4</span>
+                    <span className="groove-tempo">{groove.tempo.bpm} BPM · 4/4</span>
                   </div>
                   <h3>{groove.title}</h3>
                   <p className="groove-blurb">{blurb}</p>
@@ -566,7 +567,7 @@ export default function LandingPage() {
             <div className="repo-panel">
               <div className="repo-panel-head">
                 <span>Build and verify</span>
-                <span>Node 22+ Â· Rust 1.75+</span>
+                <span>Node 22+ · Rust 1.75+</span>
               </div>
               <pre className="repo-code">{BUILD_COMMANDS}</pre>
               <ul className="repo-facts" aria-label="Verified checks">
@@ -583,13 +584,13 @@ export default function LandingPage() {
               Download VeloKit-Setup.exe
             </a>
             <a href={REPO_URL} className="btn btn-chip btn-lg" target="_blank" rel="noopener">
-              GitHub repository â†—
+              GitHub repository ↗
             </a>
             <a href={RELEASES_URL} className="btn btn-chip btn-lg" target="_blank" rel="noopener">
-              Release notes â†—
+              Release notes ↗
             </a>
             <a href={DOCS_URL} className="btn btn-ghost btn-lg" target="_blank" rel="noopener">
-              Read the docs â†—
+              Read the docs ↗
             </a>
           </div>
         </div>
@@ -602,17 +603,20 @@ export default function LandingPage() {
               <span className="eyebrow">Ready when you are</span>
               <h2 id="cta-title">Sticks down, metronome on.</h2>
               <p>
-                Open the practice studio and press Enter or Space to play. Your keyboard is already
-                mapped to all ten pads, and the starter grooves sound complete with no audio files
-                at all.
+                Open Easy mode and press Enter to start. Space plays the kick, F plays the snare and D
+                plays the closed hi-hat — the keys are also printed on every lane. The starter grooves
+                sound complete with no audio files at all.
               </p>
             </div>
             <div className="landing-cta-actions">
-              <Link href="/play?groove=pocket-backbeat" className="btn btn-primary btn-lg">
-                Practice Pocket Backbeat
+              <Link
+                href="/play?easy=1&groove=pocket-backbeat"
+                className="btn btn-primary btn-lg"
+              >
+                Start easy — Pocket Backbeat
               </Link>
-              <Link href="/studio" className="btn btn-chip btn-lg">
-                Open Chart Studio
+              <Link href="/start" className="btn btn-chip btn-lg">
+                Open the 3-step guide
               </Link>
             </div>
           </div>

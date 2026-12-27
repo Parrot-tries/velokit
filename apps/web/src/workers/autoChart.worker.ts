@@ -47,6 +47,12 @@ const workerScope = self as unknown as WorkerScope;
 const EXPERIMENTAL_WARNING =
   "Experimental approximate transcription: onset timing is quantized to the FFT hop grid and pad guesses use five coarse spectral bands. Review and edit every hit before practice.";
 
+// Mirrors the Rust onset detector's percussion gate constants.
+const MIN_ATTACK_FLATNESS = 0.06;
+const MIN_TAIL_FLATNESS = 0.06;
+const MIN_TAIL_HIGH_TO_MID = 0.12;
+const FLATNESS_EPSILON = 1e-6;
+
 type BandPad = Extract<
   DrumPadId,
   "kick" | "snare" | "hihat_closed" | "tom_high" | "tom_mid" | "tom_floor"
@@ -225,22 +231,22 @@ function bandForFrequency(frequency: number): number {
   return 255;
 }
 
-function classifyBands(bands: readonly number[]): BandPad {
-  const low = bands[0] ?? 0;
-  const lowMid = bands[1] ?? 0;
-  const mid = bands[2] ?? 0;
-  const highMid = bands[3] ?? 0;
-  const high = bands[4] ?? 0;
+function classifyBands(bands: readonly number[], scale: readonly number[]): BandPad {
+  const low = (bands[0] ?? 0) / Math.max(1e-3, scale[0] ?? 1);
+  const lowMid = (bands[1] ?? 0) / Math.max(1e-3, scale[1] ?? 1);
+  const mid = (bands[2] ?? 0) / Math.max(1e-3, scale[2] ?? 1);
+  const highMid = (bands[3] ?? 0) / Math.max(1e-3, scale[3] ?? 1);
+  const high = (bands[4] ?? 0) / Math.max(1e-3, scale[4] ?? 1);
   const scores: Array<[BandPad, number]> = [
-    ["kick", low + lowMid * 0.1],
-    ["tom_floor", lowMid * 0.9 + low * 0.25 + mid * 0.06],
-    ["tom_mid", lowMid * 0.4 + mid * 0.72 + low * 0.08 + highMid * 0.08],
-    ["tom_high", mid * 0.72 + highMid * 0.25],
-    ["snare", lowMid * 0.5 + mid * 0.65 + highMid * 1.1 + high * 0.55],
-    ["hihat_closed", high * 0.95 + highMid * 0.42],
+    ["kick", low * 1.35 + lowMid * 0.3 - highMid * 0.05 - high * 0.1],
+    ["tom_floor", lowMid * 1.0 + low * 0.1 + mid * 0.1 - highMid * 0.25 - high * 0.3],
+    ["tom_mid", lowMid * 0.35 + mid * 0.95 - highMid * 0.15 - high * 0.3],
+    ["tom_high", mid * 0.9 + lowMid * 0.1 + highMid * 0.1 - low * 0.2 - high * 0.2],
+    ["snare", lowMid * 0.45 + mid * 0.8 + highMid * 0.65 + high * 0.3],
+    ["hihat_closed", high * 1.0 + highMid * 0.45 - lowMid * 0.1 - low * 0.05],
   ];
   let best: BandPad = "snare";
-  let bestScore = -1;
+  let bestScore = -Infinity;
   for (const [pad, score] of scores) {
     if (score > bestScore) {
       best = pad;
@@ -335,6 +341,8 @@ function runFallbackAnalysis(
   const previousMags = new Float32Array(bins);
   const flux = new Float32Array(frameCount);
   const bandHistory = new Float32Array(frameCount * 5);
+  const bandLevelHistory = new Float32Array(frameCount * 5);
+  const flatHistory = new Float32Array(frameCount);
 
   reportProgress(0.05, "Running fallback FFT");
   for (let frame = 0; frame < frameCount; frame += 1) {
@@ -352,20 +360,38 @@ function runFallbackAnalysis(
     }
     let totalFlux = 0;
     const bands = [0, 0, 0, 0, 0];
+    const bandSquares = [0, 0, 0, 0, 0];
+    let flatLogSum = 0;
+    let flatMagSum = 0;
+    let flatCount = 0;
     for (let bin = 1; bin < bins; bin += 1) {
-      const current = Math.log1p(mags[bin] ?? 0);
+      const magnitude = mags[bin] ?? 0;
+      const band = bandForBin[bin] ?? 255;
+      const current = Math.log1p(magnitude);
       const previous = Math.log1p(previousMags[bin] ?? 0);
       const difference = current - previous;
       if (difference > 0) {
         totalFlux += difference;
-        const band = bandForBin[bin] ?? 255;
         if (band < 5) bands[band] = (bands[band] ?? 0) + difference;
+      }
+      if (band < 5) {
+        bandSquares[band] = (bandSquares[band] ?? 0) + magnitude * magnitude;
+        const tolerant = magnitude + FLATNESS_EPSILON;
+        flatLogSum += Math.log(tolerant);
+        flatMagSum += tolerant;
+        flatCount += 1;
       }
     }
     flux[frame] = totalFlux;
     for (let band = 0; band < 5; band += 1) {
-      bandHistory[frame * 5 + band] = (bands[band] ?? 0) / Math.max(1, bandBins[band] ?? 1);
+      const count = Math.max(1, bandBins[band] ?? 1);
+      bandHistory[frame * 5 + band] = (bands[band] ?? 0) / count;
+      bandLevelHistory[frame * 5 + band] = Math.sqrt((bandSquares[band] ?? 0) / count);
     }
+    flatHistory[frame] =
+      flatCount > 0 && flatMagSum > 0
+        ? Math.exp(flatLogSum / flatCount) / (flatMagSum / flatCount)
+        : 0;
     previousMags.set(mags);
     if (frame % 320 === 0) {
       reportProgress(0.05 + 0.78 * (frame / Math.max(1, frameCount)), "Computing spectral flux");
@@ -411,14 +437,95 @@ function runFallbackAnalysis(
   }
   if (peakFrames.length === 0) return { ...base, estimatedBpm: estimatedBpm ?? base.estimatedBpm };
 
-  const sortedFlux = peakFrames.map((peak) => peak.value).sort((a, b) => a - b);
+  const bandLevel = (frame: number, band: number): number =>
+    bandLevelHistory[frame * 5 + band] ?? 0;
+  const bandEnergy = (frame: number, band: number): number => {
+    const level = bandLevel(frame, band);
+    return level * level * (bandBins[band] ?? 1);
+  };
+
+  // Percussion gate, identical in behaviour to crates/velokit-dsp/src/onset.rs:
+  // a broadband, noise-like attack that stays noise-like 50 ms later and keeps more
+  // high-band than mid-band energy 40 ms later. Tonal instruments fail those checks.
+  // A click-less isolated kick passes through a low-band fast-decay branch instead.
+  const flatnessScale = 1 / Math.sqrt(sensitivity);
+  const minAttackFlatness = Math.min(0.4, Math.max(0.03, MIN_ATTACK_FLATNESS * flatnessScale));
+  const minTailFlatness = Math.min(0.4, Math.max(0.03, MIN_TAIL_FLATNESS * flatnessScale));
+  const tailFlatOffset = Math.max(1, Math.round(0.05 * frameRate));
+  const tailRatioOffset = Math.max(1, Math.round(0.04 * frameRate));
+  const decayOffset = Math.max(1, Math.round(0.10 * frameRate));
+  const preOffset = Math.max(1, Math.round(0.03 * frameRate));
+  const isPercussive = (frame: number): boolean => {
+    const attackFlatness = flatHistory[frame] ?? 0;
+    if (attackFlatness >= minAttackFlatness) {
+      const flatStart = Math.min(frameCount - 1, frame + tailFlatOffset);
+      let tailFlatness = 0;
+      for (let index = flatStart; index < Math.min(frameCount, flatStart + 3); index += 1) {
+        tailFlatness = Math.max(tailFlatness, flatHistory[index] ?? 0);
+      }
+      const ratioStart = Math.min(frameCount - 1, frame + tailRatioOffset);
+      let highToMid = 0;
+      for (let index = ratioStart; index < Math.min(frameCount, ratioStart + 3); index += 1) {
+        const high = bandEnergy(index, 3) + bandEnergy(index, 4);
+        const mid = bandEnergy(index, 2);
+        highToMid = Math.max(highToMid, high / (mid + 1e-9));
+      }
+      if (tailFlatness >= minTailFlatness && highToMid >= MIN_TAIL_HIGH_TO_MID) {
+        return true;
+      }
+    }
+    const lowFlux = bandHistory[frame * 5] ?? 0;
+    const otherFlux =
+      (bandHistory[frame * 5 + 1] ?? 0) +
+      (bandHistory[frame * 5 + 2] ?? 0) +
+      (bandHistory[frame * 5 + 3] ?? 0) +
+      (bandHistory[frame * 5 + 4] ?? 0);
+    if (lowFlux < 0.15 / sensitivity || lowFlux < otherFlux * 0.8) return false;
+    let peakLevel = 0;
+    for (let index = frame; index < Math.min(frameCount, frame + 3); index += 1) {
+      peakLevel = Math.max(peakLevel, bandLevel(index, 0));
+    }
+    const tailStart = Math.min(frameCount - 1, frame + decayOffset);
+    let tailLevel = 0;
+    for (let index = tailStart; index < Math.min(frameCount, tailStart + 3); index += 1) {
+      tailLevel = Math.max(tailLevel, bandLevel(index, 0));
+    }
+    const preStart = Math.max(0, frame - preOffset);
+    let preSum = 0;
+    for (let index = preStart; index < frame; index += 1) {
+      preSum += bandLevel(index, 0);
+    }
+    const preLevel = preSum / Math.max(1, frame - preStart);
+    return peakLevel > 0 && peakLevel >= 1.8 * preLevel && tailLevel <= 0.45 * peakLevel;
+  };
+  const keptPeaks = peakFrames.filter((peak) => isPercussive(peak.frame));
+  if (keptPeaks.length === 0) {
+    return {
+      ...base,
+      estimatedBpm: request.bpm > 0 ? request.bpm : null,
+    };
+  }
+
+  const bandScale = [1, 1, 1, 1, 1];
+  for (let band = 0; band < 5; band += 1) {
+    const values = keptPeaks
+      .map((peak) => bandHistory[peak.frame * 5 + band] ?? 0)
+      .sort((a, b) => a - b);
+    const index = Math.min(
+      values.length - 1,
+      Math.max(0, Math.ceil(values.length * 0.9) - 1),
+    );
+    bandScale[band] = Math.max(1e-3, values[index] ?? 0);
+  }
+
+  const sortedFlux = keptPeaks.map((peak) => peak.value).sort((a, b) => a - b);
   const p95Index = Math.min(
     sortedFlux.length - 1,
     Math.max(0, Math.ceil(sortedFlux.length * 0.95) - 1),
   );
   const p95 = Math.max(1e-6, sortedFlux[p95Index] ?? globalPeak);
 
-  let onsets: AutoChartOnset[] = peakFrames.map((peak) => {
+  let onsets: AutoChartOnset[] = keptPeaks.map((peak) => {
     const centerSample = peak.frame * hopSize + frameSize / 2;
     const timeSec = Math.min(analyzedSec, Math.max(0, centerSample / sampleRate));
     const bands: number[] = [];
@@ -429,7 +536,7 @@ function runFallbackAnalysis(
     const velocity = Math.min(1, Math.max(0, 0.38 + 0.62 * Math.sqrt(normalized)));
     return {
       timeSec,
-      pad: classifyBands(bands),
+      pad: classifyBands(bands, bandScale),
       velocity: Math.round(velocity * 1000) / 1000,
       strength: Math.round(Math.min(1, peak.value / globalPeak) * 10_000) / 10_000,
     };

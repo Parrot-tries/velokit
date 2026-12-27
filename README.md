@@ -9,7 +9,7 @@ audio files, Standard MIDI files or `.velokit.json` charts, start immediately wi
 grooves synthesized in real time, or paste a YouTube link in the desktop app to fetch its audio on
 your machine, cache it and run the auto-chart worker.
 
-- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.1.1)
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.2.0)
 - **Windows installer:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe>
 - **Portable exe:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Portable.exe>
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
@@ -27,15 +27,22 @@ flags) and bundles `yt-dlp.exe` for YouTube audio import.
    your PC": choose **More info**, then **Run anyway**.
 3. Keep the default per-user folder or pick another one. Setup adds a **VeloKit** Start Menu entry
    and a desktop shortcut. No administrator rights are required.
-4. Launch VeloKit. The app starts its local server, opens the practice studio and checks Web MIDI
-   permission on demand.
+4. Launch VeloKit. The app starts its local server and opens the **Start here** page: choose
+   **Start easy — Pocket Backbeat** for a guided first run (Easy mode = 0.65× speed, metronome on,
+   four count-in clicks before the groove starts), or head to **Studio** to bring in a song. Web
+   MIDI permission is requested on demand.
 5. Go to **Studio**, paste a public `youtube.com/watch?v=…` or `youtu.be/…` link and press
-   **Import & chart**. VeloKit downloads the best audio track with yt-dlp (videos up to 15 minutes
-   and 120 MB), decodes it locally, caches it in IndexedDB for Play and runs the auto-chart worker,
-   placing the detected hits on the timeline and saving the chart. Review the hits, fix pad
-   labels, then press **Open in Play**. Pasting the same link again reopens the saved chart and
-   cached audio without downloading anything.
-6. Internet access is needed only for the YouTube import itself. Playback uses the pre-decoded
+   **Paste & chart** (or press **Import & chart** after typing the link). VeloKit downloads the best
+   audio track with yt-dlp (videos up to 15 minutes and 120 MB), decodes it locally, caches it in
+   IndexedDB for Play and runs the auto-chart worker, placing the detected hits on the timeline and
+   saving the chart. Review the hits, fix pad labels, then press **Open in Play**. Pasting the same
+   link again reopens the saved chart and cached audio without downloading anything.
+6. In Play, a fresh start plays a four-beat count-in before the first note and audio. Easy mode
+   slows to 0.65× and enables the metronome; guide hits start **off** for recorded songs, so VeloKit
+   never adds drums to a track that has none (starter grooves still use guide hits). Switch guide
+   hits on under **Sound** only if you want a synth demo of the chart. The **Count-in** chip under
+   Sound turns the lead-in off.
+7. Internet access is needed only for the YouTube import itself. Playback uses the pre-decoded
    AudioBuffer, so no network latency is in the hit path.
 
 Setup is a per-user NSIS installer; uninstalling removes the app but keeps your charts and settings
@@ -68,8 +75,12 @@ traced server contains real files instead of pnpm junctions and can be copied in
 
 ## Why VeloKit
 
+- **Beginner-first.** The app opens on `/start`: three plain-language steps, a one-click Easy mode
+  preset, a ten-pad key map and a glossary of every label. Easy mode slows to 0.65× with the
+  metronome on; a four-beat count-in plays before a fresh start, and guide hits stay off for recorded
+  songs so no synthetic drums are layered over a drumless track.
 - **One room for play and study.** The falling-note highway, spatial drum kit, A-B loop, speed control
-  (`0.50×`–`1.25×`), chart offset, metronome and hit guide are all on one screen.
+  (`0.50×`–`1.25×`), chart offset, count-in, metronome and hit guide are all on one screen.
 - **Honest timing.** Judging runs on the AudioContext timeline through a dedicated clock worklet.
   Offsets are explicit and measured, never faked: `effectivePressSec = pressCtxTime − (inputOffsetMs + audioOffsetMs) / 1000`, graded at ±35 ms Perfect, ±75 ms Great, ±120 ms Good, beyond that Miss.
 - **Silky UI under load.** The canvas highway paints in its own `requestAnimationFrame` loop and reads
@@ -79,8 +90,9 @@ traced server contains real files instead of pnpm junctions and can be copied in
   `localStorage` validated by Zod, and imported audio is cached in IndexedDB (up to 160 MB per chart)
   so Studio and Play can preload it on the same machine. Nothing leaves your machine.
 - **A real Rust crate.** `crates/velokit-dsp` validates charts, parses Standard MIDI files and runs an
-  experimental spectral-flux onset detector, compiled natively for tests and to WebAssembly for the
-  browser via `serde`, `serde_json` and `wasm-bindgen`.
+  experimental spectral-flux onset detector with a broadband percussion gate (tonal-only tracks yield
+  few or no hits), compiled natively for tests and to WebAssembly for the browser via `serde`,
+  `serde_json` and `wasm-bindgen`. The TypeScript worker mirrors the same gate as a fallback.
 - **Windows desktop app.** `apps/desktop` is an Electron shell that starts the traced Next.js server
   on a free localhost port, grants only MIDI permissions to that local origin and exposes a single
   `importYouTube(url)` bridge. The main process validates the link, runs the bundled `yt-dlp.exe` in
@@ -113,7 +125,7 @@ cargo test --workspace              # Rust DSP tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 pnpm --filter web exec playwright install chromium   # once, for e2e
-pnpm build && pnpm --filter web exec playwright test # Playwright smoke, playback, studio worker
+pnpm build && pnpm --filter web exec playwright test # Playwright smoke, playback, beginner, studio worker
 ```
 
 Optional WASM build (used by the auto-chart worker; otherwise a pure-TypeScript mirror runs):
@@ -143,8 +155,9 @@ telemetry fallback.
 | Route | Purpose |
 | --- | --- |
 | `/` | Landing page: flat print-sheet hero and highway figure, Windows download + install guide, quick start, CC0 grooves, architecture highlights, repository sheet with layout, commands and links |
-| `/play` | Practice studio: highway, SVG kit, transport, A-B loop, speed, offsets, telemetry, modals, shareable URL state, cached local audio preload |
-| `/studio` | Chart studio: local audio decode + waveform peaks, desktop YouTube import, timeline editor, details form, experimental auto-chart worker with phase-aligned snapping, saved chart library |
+| `/start` | Beginner guide (desktop default): three steps, Start easy preset, key map, YouTube import card, glossary |
+| `/play` | Practice studio: highway, SVG kit, transport, count-in, Easy mode, A-B loop, speed, offsets, telemetry, modals, shareable URL state, cached local audio preload; guide hits off by default for recorded audio |
+| `/studio` | Chart studio: local audio decode + waveform peaks, desktop YouTube import + Paste & chart, timeline editor, details form, experimental auto-chart worker with percussion gate and phase-aligned snapping, saved chart library |
 | `/calibrate` | Standalone calibration wizard page (same component as the in-play modal) |
 
 Shareable practice state lives in the URL:
@@ -152,6 +165,7 @@ Shareable practice state lives in the URL:
 ```
 /play?groove=ghost-note-funk&speed=0.75&loop=1&a=1.50&b=4.00&pad=snare
 /play?custom=custom-mh3k2a1x
+/play?easy=1&groove=pocket-backbeat
 ```
 
 ## Keyboard defaults
@@ -178,7 +192,7 @@ in local storage; MIDI Learn can remap any note to any pad.
 ```
 velokit/
 ├── apps/web/                    Next.js 16 + React 19 client
-│   ├── src/app/                 Landing, /play, /studio, /calibrate, global CSS
+│   ├── src/app/                 Landing, /start, /play, /studio, /calibrate, global CSS
 │   ├── src/audio/               AudioEngine, DrumSynth, worklet protocol + clock worklet
 │   ├── src/engine/              HitDetector, Storage, MidiBridge, TS MIDI parser,
 │   │                            autoChartPost (phase snapping + onset merge), audioLibrary (IndexedDB)
@@ -187,7 +201,7 @@ velokit/
 │   ├── src/types/               velokit-desktop.d.ts (typed window.velokitDesktop bridge)
 │   ├── src/workers/             autoChart.worker.ts (WASM first, pure-TS FFT fallback, phase-snapped grid)
 │   ├── src/__tests__/           HitDetector, Storage, autoChartPost tests
-│   ├── e2e/                     Playwright smoke, playback + A-B loop, studio audio/worker specs
+│   ├── e2e/                     Playwright smoke, playback + A-B loop, beginner/count-in, studio audio/worker specs
 │   └── scripts/build-worklets.mjs   esbuild bundle -> public/worklets/clock-engine.worklet.js
 ├── apps/desktop/                Electron shell for Windows: main.cjs, preload.cjs, lib/youtube.cjs,
 │                                scripts/fetch-ytdlp.mjs, scripts/prepare-runtime.mjs, assets/icon.ico

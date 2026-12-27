@@ -8,8 +8,10 @@ Windows desktop shell for VeloKit. Electron starts the traced Next.js standalone
 
 - `main.cjs`: picks a free localhost port, spawns the bundled Next.js `server.js` with Electron's
   own Node runtime (`ELECTRON_RUN_AS_NODE=1`, `VELOKIT_ENABLE_SAB=1`), waits for readiness, opens the
-  window, grants only MIDI permissions to the local origin and stops the server on quit. YouTube
-  imports run the bundled `yt-dlp.exe` in a temp directory and return an ArrayBuffer plus metadata.
+  window on `/start` (`VELOKIT_START_URL` overrides), grants only MIDI and clipboard-read permissions
+  to the local origin and stops the server on quit. YouTube imports run the bundled `yt-dlp.exe` in a
+  temp directory and return an ArrayBuffer plus metadata. `VELOKIT_USER_DATA` selects a separate
+  profile folder for side-by-side tests.
 - `preload.cjs`: `contextBridge` surface — `isDesktop`, `platform`, `versions`, `importYouTube`.
   Node and Electron APIs are not exposed to the page.
 - `lib/youtube.cjs`: pure helpers for link validation, yt-dlp arguments, output discovery, MIME
@@ -23,7 +25,9 @@ Windows desktop shell for VeloKit. Electron starts the traced Next.js standalone
 - Windows x64 only is packaged in this pass.
 - Imports are capped at 15 minutes duration and 120 MB; playlists, live streams and sign-in or
   bot-check pages return plain error messages instead of importing.
-- The build is unsigned, so SmartScreen shows "More options → Run anyway" on first launch.
+- The build is unsigned, so SmartScreen shows "More info → Run anyway" on first launch.
+- Guide hits start off for recorded audio (including YouTube imports); a four-beat count-in plays
+  before a fresh start. Both can be toggled under Sound in Play.
 - yt-dlp is downloaded at build time and is not committed (`apps/desktop/bin/` is gitignored).
 
 ## Commands

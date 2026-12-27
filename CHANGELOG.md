@@ -4,6 +4,63 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2026-12-27
+
+A beginner-first path through the app, a count-in before playback, and a cleaner auto-chart
+detector that does not invent drum hits in songs without drums.
+
+### Start here and Easy mode
+
+- New `/start` page ("Play drums in three easy steps") opened by default in the desktop app: three
+  plain-language steps, a one-click **Start easy — Pocket Backbeat** button, a ten-pad keyboard map,
+  a desktop-versus-browser YouTube import card, a glossary of every label on screen and an FAQ-style
+  explanation of count-in, guide hits and auto-chart.
+- **Easy mode** on Play: 0.65× speed with the metronome on, plus guide hits for the built-in starter
+  grooves. The `?easy=1` URL preset is self-contained and the Play toolbar shows a three-step
+  beginner strip with an Easy mode toggle. Play HUD cells and Sound controls gained plain-language
+  tooltips.
+- New `/start` link in the top navigation; landing page copy and download steps rewritten for
+  beginners, including the default `/start` launch behavior and the Paste & chart flow in Studio.
+- Studio: **Paste & chart** button reads the clipboard, checks that the text looks like a YouTube
+  link and sends it to the desktop import bridge. A quick-start strip explains the three-step
+  import path.
+
+### Count-in lead-in
+
+- Fresh playback from the top now starts with four metronome clicks (one accented) before the first
+  chart note and audio sample, so learners hear the tempo first. The clicks follow the practice
+  speed, a large countdown overlays the highway, and judging waits until the chart clock starts.
+- New **Count-in** chip under Sound toggles the lead-in (saved in local storage). Resuming from a
+  pause mid-song skips it; pausing during the count-in resets it for the next Play. Stop and the end
+  of a song re-arm the count-in.
+
+### Auto-chart and guide hits without phantom drums
+
+- The Rust and TypeScript onset detectors now include a **percussion gate**: a hit must be a
+  broadband, noise-like attack, stay noise-like 50 ms later, and keep more high-band than mid-band
+  energy 40 ms after the attack (a separate low-band fast-decay branch accepts isolated click-less
+  kicks). Pads are chosen from band flux normalized by each band's 90th percentile, so snare no
+  longer wins almost every hit. On test tracks, tonal-only audio (piano, vocal/guitar-led tracks)
+  drops from hundreds of false hits to a handful or zero, while full-band drum tracks keep their
+  hits with a more balanced kick/snare/hi-hat mix.
+- **Guide hits now start off for recorded audio** (local files and YouTube imports), even when the
+  stored setting is on, so VeloKit never layers synthetic drums on a song that has none. Starter
+  grooves keep the stored setting. Easy mode on recorded audio only slows down and enables the
+  metronome; guide hits remain one click away under Sound for a synth demo.
+
+### Desktop
+
+- The Electron window disables `backgroundThrottling`, so the playback scheduler and the highway
+  animation stay at full speed when another window covers VeloKit; the count-in and song clock no
+  longer fall behind when the window is occluded. The desktop app opens on `/start` and allows the
+  clipboard-read permission for **Paste & chart**.
+
+### Verification
+
+- 20 Rust tests (new tonal-notes test), 35 web unit tests, 7 desktop tests and 15 Playwright checks
+  (new: count-in, count-in off, recorded audio guide defaults, start page, Easy mode, clipboard
+  Paste & chart) pass. Typecheck, clippy and production builds are clean.
+
 ## [1.1.1] — 2026-12-27
 
 Cache-first YouTube import and a clearer runtime check.
