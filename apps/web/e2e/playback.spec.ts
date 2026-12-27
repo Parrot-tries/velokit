@@ -52,11 +52,14 @@ test.describe("VeloKit playback", () => {
     const afterWrap = parseTransportSeconds(await page.locator(".transport-time").innerText());
     expect(afterWrap).toBeLessThan(loopB + 0.1);
 
-    // The worklet must be online and publishing telemetry through the fallback channel.
+    // The worklet must be online and publishing telemetry through SAB when the build is
+    // cross-origin isolated, or through the MessagePort fallback otherwise.
     await page.getByRole("button", { name: "Telemetry", exact: true }).click();
     const drawer = page.getByRole("complementary", { name: "Practice telemetry" });
     await expect(drawer).toBeVisible();
-    await expect(drawer).toContainText("MessagePort telemetry fallback");
+    await expect(drawer).toContainText(
+      /SharedArrayBuffer ring telemetry|MessagePort telemetry fallback/,
+    );
     await expect(drawer).toContainText("worklet online");
     await expect(drawer).toContainText(/Rendered frames/);
 

@@ -27,6 +27,8 @@ const isolationHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // The Electron shell in apps/desktop ships the traced standalone server.
+  output: "standalone",
   transpilePackages: ["@velokit/chart-schema"],
   async headers() {
     return [

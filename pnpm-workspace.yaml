@@ -2,8 +2,14 @@ packages:
   - "packages/*"
   - "apps/*"
 
+# Hoisted node_modules keeps `next build --output standalone` free of pnpm
+# junctions, so the desktop runtime can be copied into the Windows installer.
+nodeLinker: hoisted
+
 allowBuilds:
   "@swc/core": true
+  electron: true
+  electron-winstaller: false
   esbuild: true
   sharp: true
   unrs-resolver: true

@@ -4,6 +4,72 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] — 2026-12-27
+
+Windows desktop release: VeloKit now ships as an installer and a portable exe, with YouTube link
+import and a local audio cache shared by Studio and Play.
+
+### Windows desktop app (`apps/desktop`)
+
+- Electron 45 shell that boots the traced Next.js standalone server on a free `127.0.0.1` port with
+  `VELOKIT_ENABLE_SAB=1`, so the worklet telemetry and WASM detector run without browser flags.
+- `contextBridge` API exposing only `isDesktop`, versions and `importYouTube(url)`; navigation away
+  from the local origin opens in the system browser, and only MIDI permissions are granted to the
+  local origin.
+- `importYouTube` validates the link (youtube.com, m.youtube.com, music.youtube.com, youtu.be;
+  watch, shorts, live and embed forms), runs the bundled `yt-dlp.exe` in a temp folder with
+  `--no-config --no-playlist --max-filesize 120M --match-filter "duration <= 900"`, checks the
+  result and returns an ArrayBuffer with title, artist, duration, MIME type and extension.
+  yt-dlp stderr is mapped to plain messages for private, unavailable, age-gated, oversized and
+  bot-check cases.
+- NSIS installer (`VeloKit-Setup.exe`, per-user, folder picker, Start Menu and desktop shortcuts)
+  and portable exe (`VeloKit-Portable.exe`) built with electron-builder 26.18.0. New flat icon set
+  in `apps/desktop/assets/icon.ico`.
+- `scripts/fetch-ytdlp.mjs` downloads the latest official yt-dlp release; `scripts/prepare-runtime.mjs`
+  stages `.next/standalone`, static assets, public worklets and WASM into `apps/desktop/runtime` and
+  renames the traced `node_modules` to `vendor` (electron-builder's extraResources copy skips
+  `node_modules` folders); `main.cjs` passes `NODE_PATH` to the server child so imports resolve.
+- `scripts/build-web.mjs` rebuilds the web client with `VELOKIT_ENABLE_SAB=1` before packaging, so the
+  desktop origin is cross-origin isolated and the SharedArrayBuffer telemetry path is active. The
+  packaged app was verified with `crossOriginIsolated === true`.
+- Workspace switched to `nodeLinker: hoisted` so the traced standalone server contains real files
+  and can be copied into the installer.
+- 7 desktop unit tests for link normalisation, yt-dlp arguments, output discovery, MIME mapping,
+  metadata clamping and failure messages.
+
+### YouTube import and audio cache (web)
+
+- Studio gains an **Import from YouTube link** panel. In the desktop app, pressing **Import & chart**
+  fetches the audio, decodes it locally, retitles the chart from the video metadata, caches the
+  audio in IndexedDB under `yt-<videoId>` and automatically runs the auto-chart worker, placing the
+  detected hits on the timeline for review. In a browser tab the panel explains that the importer is
+  desktop-only and links to the release.
+- New `engine/audioLibrary.ts`: IndexedDB cache (`velokit-audio` / `chart-audio`, 160 MB per entry)
+  with save, load and delete helpers that fail soft when storage is unavailable. Studio caches
+  every uploaded or imported file; reopening a saved chart restores its audio.
+- Play preloads cached local audio for any chart with `audio.mode = "local"` (including custom
+  YouTube charts) and caches manual **Load audio** uploads for that chart, so no second file picker
+  step is needed after saving.
+- Auto-chart post-processing moved to `engine/autoChartPost.ts`: weighted circular-mean grid phase
+  estimation and phase-aligned snapping for both the Rust WASM and TypeScript detectors (hits land
+  on the groove's real grid instead of a grid fixed at t = 0), strongest-hit deduplication per slot,
+  and a shared `mergeOnsetsIntoChart` helper for replace/append with same-pad gap filtering.
+- 11 new web unit tests for grid phase estimation, phase snapping, dedupe, clamping and merge.
+
+### Landing page and docs
+
+- Landing page adds a flat **Windows desktop app** section with `VeloKit-Setup.exe` and
+  `VeloKit-Portable.exe` download buttons, installer facts (unsigned SmartScreen hint, network use)
+  and a five-step install guide, plus updated architecture, repository, build-command and footer
+  copy. No gradients or shadows were added.
+- README gains an **Install VeloKit for Windows** guide (installer, portable exe, build from
+  source), updated route/capability notes and a `apps/desktop` layout entry.
+
+### Verification
+
+- 56 TypeScript unit tests (21 chart schema + 35 web), 7 desktop tests, 19 Rust tests and 9
+  Playwright checks pass; typecheck, production build and clippy are clean.
+
 ## [1.0.0] — 2026-12-27
 
 First public release: a complete browser drum-learning rhythm game and practice studio, built as
@@ -77,4 +143,5 @@ a pnpm + Turborepo monorepo with a Next.js client, a shared Zod chart contract a
   9 Playwright checks in Chromium, all passing.
 - No placeholder code, stubs or sample assets anywhere in the repository.
 
+[1.1.0]: https://github.com/Parrot-tries/velokit/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Parrot-tries/velokit/releases/tag/v1.0.0

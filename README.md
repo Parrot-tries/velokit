@@ -4,11 +4,66 @@ An open-source drum-learning rhythm game and practice studio that runs entirely 
 
 VeloKit pairs a falling-note canvas highway with a playable ten-piece SVG drum kit, a sample-accurate
 AudioWorklet clock, Web MIDI Learn, a guided latency calibration wizard and a waveform chart editor.
-No accounts, no uploads, no remote scraping: bring your own local audio files, Standard MIDI files or
-`.velokit.json` charts, or start immediately with four bundled CC0 grooves synthesized in real time.
+It runs in a browser tab and ships as a Windows desktop app. No accounts, no uploads: bring local
+audio files, Standard MIDI files or `.velokit.json` charts, start immediately with four bundled CC0
+grooves synthesized in real time, or paste a YouTube link in the desktop app to fetch its audio on
+your machine, cache it and run the auto-chart worker.
 
-- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.0.0)
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.1.0)
+- **Windows installer:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe>
+- **Portable exe:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Portable.exe>
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+
+## Install VeloKit for Windows
+
+The desktop app is a 64-bit Windows 10/11 build that wraps the built web client in an Electron
+window, serves it from `127.0.0.1` (so cross-origin isolation and the WASM DSP work without browser
+flags) and bundles `yt-dlp.exe` for YouTube audio import.
+
+### Installer (recommended)
+
+1. Download `VeloKit-Setup.exe` from the [latest release](https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe).
+2. Run it. The build is not code-signed yet, so Windows SmartScreen may show "Windows protected
+   your PC": choose **More info**, then **Run anyway**.
+3. Keep the default per-user folder or pick another one. Setup adds a **VeloKit** Start Menu entry
+   and a desktop shortcut. No administrator rights are required.
+4. Launch VeloKit. The app starts its local server, opens the practice studio and checks Web MIDI
+   permission on demand.
+5. Go to **Studio**, paste a public `youtube.com/watch?v=…` or `youtu.be/…` link and press
+   **Import & chart**. VeloKit downloads the best audio track with yt-dlp (videos up to 15 minutes
+   and 120 MB), decodes it locally, caches it in IndexedDB for Play and runs the auto-chart worker,
+   placing the detected hits on the timeline. Review the hits, fix pad labels, press **Save to
+   browser**, then **Open in Play**.
+6. Internet access is needed only for the YouTube import itself. Playback uses the pre-decoded
+   AudioBuffer, so no network latency is in the hit path.
+
+Setup is a per-user NSIS installer; uninstalling removes the app but keeps your charts and settings
+in the browser profile unless you clear the app data.
+
+### Portable exe
+
+`VeloKit-Portable.exe` is the same app as a single executable: no install step, no shortcuts, same
+local server, runtime, yt-dlp helper and audio cache.
+
+### Build the Windows app from source
+
+Requirements: Node.js >= 22, pnpm 12.30.1 (`pnpm.cmd` on PowerShell), and Rust with `wasm-pack`
+only if you want the WASM detector.
+
+```bash
+pnpm install
+pnpm wasm:build                                # optional: Rust DSP -> WASM
+pnpm --filter @velokit/desktop fetch:ytdlp     # downloads yt-dlp.exe into apps/desktop/bin
+pnpm --filter @velokit/desktop dist            # builds web with SAB, stages runtime, builds Setup + Portable
+```
+
+`dist` rebuilds the web client with `VELOKIT_ENABLE_SAB=1` so the baked Next.js headers enable
+COOP/COEP on the localhost origin and the desktop window is cross-origin isolated. It then stages the
+Next.js standalone server (dependencies are placed in `runtime/vendor` and resolved with `NODE_PATH`,
+because electron-builder's `extraResources` copy skips folders named `node_modules`) and builds both
+Windows artifacts. Artifacts land in `apps/desktop/release/`: `VeloKit-Setup.exe` and
+`VeloKit-Portable.exe`. The workspace uses `nodeLinker: hoisted` in `pnpm-workspace.yaml` so the
+traced server contains real files instead of pnpm junctions and can be copied into the installer.
 
 ## Why VeloKit
 
@@ -20,14 +75,18 @@ No accounts, no uploads, no remote scraping: bring your own local audio files, S
   song time through a ref; the SVG kit animates through the Web Animations API. React only re-renders on
   discrete events (a judged hit, a transport change, a settings change).
 - **Local-first.** Settings, calibrations, custom charts and practice history persist in versioned
-  `localStorage` validated by Zod. Nothing leaves your machine.
+  `localStorage` validated by Zod, and imported audio is cached in IndexedDB (up to 160 MB per chart)
+  so Studio and Play can preload it on the same machine. Nothing leaves your machine.
 - **A real Rust crate.** `crates/velokit-dsp` validates charts, parses Standard MIDI files and runs an
   experimental spectral-flux onset detector, compiled natively for tests and to WebAssembly for the
   browser via `serde`, `serde_json` and `wasm-bindgen`.
-- **Legal boundaries by construction.** No scrapers, no stream rippers, no DRM bypass. Audio comes from
-  the built-in synth, files you choose from disk, or an explicit chart `audio.url` you supply. The
-  auto-chart worker is clearly labeled as experimental approximate transcription and works only on audio
-  decoded locally in your browser.
+- **Windows desktop app.** `apps/desktop` is an Electron shell that starts the traced Next.js server
+  on a free localhost port, grants only MIDI permissions to that local origin and exposes a single
+  `importYouTube(url)` bridge. The main process validates the link, runs the bundled `yt-dlp.exe` in
+  a temp folder, checks the download size and duration, and hands the page an ArrayBuffer plus
+  metadata. Recognition remains an approximate first pass with review on the timeline; the full song
+  does not get analysed beyond the first 180 seconds, and the import only works for videos the
+  network will serve without sign-in.
 
 ## Quick start
 
@@ -47,7 +106,8 @@ Production build and checks:
 ```bash
 pnpm build                          # builds worklet bundle + Next.js app (and chart-schema declarations)
 pnpm -r typecheck                   # strict TypeScript across the workspace
-pnpm -r test                        # Vitest: chart schema + hit detector + storage
+pnpm -r test                        # Vitest (schema, hit detector, storage, auto-chart post) + desktop node:test
+pnpm --filter @velokit/desktop test # desktop helper tests only (yt-dlp args, link validation, errors)
 cargo test --workspace              # Rust DSP tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
@@ -81,9 +141,9 @@ telemetry fallback.
 
 | Route | Purpose |
 | --- | --- |
-| `/` | Landing page: flat print-sheet hero and highway figure, quick start, CC0 grooves, architecture highlights, repository sheet with layout, commands and links |
-| `/play` | Practice studio: highway, SVG kit, transport, A-B loop, speed, offsets, telemetry, modals, shareable URL state |
-| `/studio` | Chart studio: local audio decode + waveform peaks, timeline editor, details form, experimental auto-chart worker, saved chart library |
+| `/` | Landing page: flat print-sheet hero and highway figure, Windows download + install guide, quick start, CC0 grooves, architecture highlights, repository sheet with layout, commands and links |
+| `/play` | Practice studio: highway, SVG kit, transport, A-B loop, speed, offsets, telemetry, modals, shareable URL state, cached local audio preload |
+| `/studio` | Chart studio: local audio decode + waveform peaks, desktop YouTube import, timeline editor, details form, experimental auto-chart worker with phase-aligned snapping, saved chart library |
 | `/calibrate` | Standalone calibration wizard page (same component as the in-play modal) |
 
 Shareable practice state lives in the URL:
@@ -119,13 +179,17 @@ velokit/
 ├── apps/web/                    Next.js 16 + React 19 client
 │   ├── src/app/                 Landing, /play, /studio, /calibrate, global CSS
 │   ├── src/audio/               AudioEngine, DrumSynth, worklet protocol + clock worklet
-│   ├── src/engine/              HitDetector, Storage, MidiBridge, TS MIDI parser
+│   ├── src/engine/              HitDetector, Storage, MidiBridge, TS MIDI parser,
+│   │                            autoChartPost (phase snapping + onset merge), audioLibrary (IndexedDB)
 │   ├── src/components/          HighwayCanvas, DrumKitSvg, TransportBar, TelemetryPanel,
 │   │                            CalibrationModal, MidiLearnModal, ChartTimelineEditor, ErrorBoundary
-│   ├── src/workers/             autoChart.worker.ts (WASM first, pure-TS FFT fallback)
-│   ├── src/__tests__/           HitDetector + Storage tests
+│   ├── src/types/               velokit-desktop.d.ts (typed window.velokitDesktop bridge)
+│   ├── src/workers/             autoChart.worker.ts (WASM first, pure-TS FFT fallback, phase-snapped grid)
+│   ├── src/__tests__/           HitDetector, Storage, autoChartPost tests
 │   ├── e2e/                     Playwright smoke, playback + A-B loop, studio audio/worker specs
 │   └── scripts/build-worklets.mjs   esbuild bundle -> public/worklets/clock-engine.worklet.js
+├── apps/desktop/                Electron shell for Windows: main.cjs, preload.cjs, lib/youtube.cjs,
+│                                scripts/fetch-ytdlp.mjs, scripts/prepare-runtime.mjs, assets/icon.ico
 ├── packages/chart-schema/       @velokit/chart-schema: types, Zod schema, validators, timing helpers, 4 starter grooves
 ├── crates/velokit-dsp/          Rust DSP crate: schema, validate, midi, onset, wasm boundary
 ├── docs/                        architecture.md, chart-format-v1.md, troubleshooting.md
@@ -151,12 +215,17 @@ ships Web MIDI behind a preference); Safari supports the game and editor but Web
 varies by version, and Safari may require a user gesture before every new AudioContext. Web Audio,
 AudioWorklet, Canvas and Web Animations fall back gracefully where features are missing.
 
-## License and content boundaries
+## License and content notes
 
 - Code: MIT (see [LICENSE](LICENSE)).
 - Starter grooves (`pocket-backbeat`, `ghost-note-funk`, `linear-fill-study`, `half-time-shuffle`):
   CC0-1.0, authored for VeloKit and synthesized at runtime.
-- VeloKit does not download, scrape, rip or decrypt third-party audio. Local audio you load stays in
-  your browser's memory; remote `audio.url` values are fetched only when a chart you opened explicitly
-  declares one with CORS enabled. The experimental auto-chart feature is an approximate
-  transcription aid, not a source separator — always review and edit hits before practice.
+- `yt-dlp` is fetched from its official GitHub releases into `apps/desktop/bin` for packaging and is
+  distributed under the Unlicense; it is not stored in this repository.
+- Local audio you load stays on your machine: in memory for `audio.url` charts fetched with CORS, and
+  in IndexedDB for files and YouTube imports you add in Studio/Play. Desktop YouTube imports use
+  yt-dlp on your own machine for videos the network will serve you; respect creators' rights and
+  the platform's terms when choosing what to import.
+- The experimental auto-chart feature is an approximate transcription aid, not a source separator;
+  phase-aligned grid snapping improves timing placement but mislabeled pads and missed ghost notes
+  remain expected. Always review and edit hits before practice.

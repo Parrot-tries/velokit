@@ -29,6 +29,7 @@ import {
   createDefaultSettings,
   type VeloKitSettings,
 } from "@/engine/Storage";
+import { loadChartAudio, saveChartAudio } from "@/engine/audioLibrary";
 import { HighwayCanvas, type HighwayHandle } from "@/components/HighwayCanvas";
 import { DrumKitSvg, type DrumKitHandle } from "@/components/DrumKitSvg";
 import {
@@ -397,7 +398,7 @@ function PlayStudio() {
     if (resolved.audio.mode === "local") {
       setNotice({
         tone: "info",
-        text: "This chart points at local audio. Browsers do not store audio files, so load the same file with “Load audio” to hear it alongside the notes.",
+        text: "This chart points at local audio. Checking this machine's audio cache first; if nothing is cached, load the same file with “Load audio” to hear it alongside the notes.",
       });
     } else if (resolved.audio.mode === "url") {
       setNotice({
@@ -518,6 +519,37 @@ function PlayStudio() {
     // Only reload when the URL or chart identity changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlAudioKey]);
+
+  // Preload locally cached audio (IndexedDB) for charts that point at audio.mode = "local".
+  const localAudioKey =
+    baseChart.audio.mode === "local" ? `${baseChart.id}|local` : null;
+  useEffect(() => {
+    if (!localAudioKey) return;
+    const engine = engineRef.current;
+    if (!engine) return;
+    const chartId = baseChart.id;
+    let cancelled = false;
+    void loadChartAudio(chartId)
+      .then(async (stored) => {
+        if (!stored || cancelled) return;
+        const buffer = await engine.decodeAudioFile(stored.blob);
+        if (cancelled) return;
+        engine.setAudioBuffer(buffer);
+        setAudioName(stored.name);
+        setNotice({
+          tone: "success",
+          text: `Preloaded “${stored.name}” from this machine's audio cache (${buffer.duration.toFixed(1)} s, ${buffer.sampleRate} Hz).`,
+        });
+      })
+      .catch(() => {
+        // No cached audio (or it could not be decoded): the manual Load audio button still works.
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Keyed by chart id and mode so loading the same chart again does not re-decode.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localAudioKey]);
 
   // Keyboard + MIDI input wiring.
   useEffect(() => {
@@ -654,7 +686,7 @@ function PlayStudio() {
       if (match.audio.mode === "local") {
         setNotice({
           tone: "info",
-          text: "This chart points at local audio. Load the same audio file with “Load audio” so it plays alongside the notes.",
+          text: "This chart points at local audio. Checking this machine's audio cache; if nothing is cached, use “Load audio” so it plays alongside the notes.",
         });
       }
     },
@@ -750,6 +782,9 @@ function PlayStudio() {
       .then((buffer) => {
         engine.setAudioBuffer(buffer);
         setAudioName(file.name);
+        if (baseChart.audio.mode === "local") {
+          void saveChartAudio(baseChart.id, file, { name: file.name }).catch(() => {});
+        }
         setNotice({
           tone: "success",
           text: `Loaded ${file.name} (${buffer.duration.toFixed(1)} s, ${buffer.sampleRate} Hz). Adjust chart offset if the first downbeat is shifted.`,
@@ -761,7 +796,7 @@ function PlayStudio() {
           text: `Could not decode “${file.name}”: ${errorMessage(error)}`,
         });
       });
-  }, []);
+  }, [baseChart]);
 
   const handleMidiImport = useCallback(
     (file: File) => {

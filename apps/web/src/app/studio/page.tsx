@@ -23,7 +23,6 @@ import {
   SCHEMA_VERSION,
   STARTER_GROOVES,
   cloneStarterGroove,
-  createNoteId,
   normalizeChart,
   validateChart,
   type Difficulty,
@@ -35,6 +34,9 @@ import {
 } from "@/components/ChartTimelineEditor";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { VeloKitStorage } from "@/engine/Storage";
+import { mergeOnsetsIntoChart } from "@/engine/autoChartPost";
+import { loadChartAudio, saveChartAudio } from "@/engine/audioLibrary";
+import type { VeloKitDesktopBridge } from "@/types/velokit-desktop";
 import type {
   AutoChartOnset,
   AutoChartRequest,
@@ -90,6 +92,20 @@ const MIN_GAP_OPTIONS = [0.04, 0.06, 0.09, 0.12] as const;
 const APPROXIMATE_TRANSCRIPTION_WARNING =
   "Experimental approximate transcription: onsets come from a spectral-flux detector and pad guesses come from five coarse frequency bands. Expect missing ghost notes, mislabeled toms and cymbal bleed. Review and edit every hit on the timeline before you save or practice it.";
 
+const DESKTOP_RELEASES_URL = "https://github.com/Parrot-tries/velokit/releases/latest";
+
+const YOUTUBE_IMPORT_HINT =
+  "Paste a public YouTube video link. The desktop app fetches its audio on this machine with yt-dlp, decodes it locally, caches it for Play and runs the auto-chart worker. Recognition is a best-effort estimate, so review the hits before saving.";
+
+function sanitizeFileName(value: string, fallback: string): string {
+  const cleaned = value
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return cleaned || fallback;
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Unexpected error";
 }
@@ -137,7 +153,8 @@ function getOfflineContextConstructor(): typeof OfflineAudioContext | null {
 
 /** Decodes local audio and extracts a mono mixdown plus normalized display peaks. */
 async function decodeLocalAudio(
-  file: File,
+  file: Blob,
+  nameOverride?: string,
 ): Promise<{ audio: LoadedAudio; mono: Float32Array }> {
   const Ctor = getOfflineContextConstructor();
   if (!Ctor) {
@@ -186,7 +203,7 @@ async function decodeLocalAudio(
 
   return {
     audio: {
-      name: file.name,
+      name: nameOverride ?? (file instanceof File ? file.name : "Cached audio"),
       durationSec: buffer.duration,
       sampleRate: buffer.sampleRate,
       channels: buffer.numberOfChannels,
@@ -426,6 +443,13 @@ function ChartStudio() {
   const [message, setMessage] = useState<StudioMessage | null>(null);
   const [isSaved, setIsSaved] = useState(false);
 
+  // Desktop bridge (YouTube import) + state.
+  const [desktopBridge, setDesktopBridge] = useState<VeloKitDesktopBridge | null>(null);
+  const [youtubeUrl, setYoutubeUrl] = useState("");
+  const [youtubeBusy, setYoutubeBusy] = useState(false);
+  const [youtubeStatus, setYoutubeStatus] = useState<string | null>(null);
+  const [youtubeError, setYoutubeError] = useState<string | null>(null);
+
   // Auto-chart controls + state.
   const [acBpmText, setAcBpmText] = useState("0");
   const [acSteps, setAcSteps] = useState(4);
@@ -442,6 +466,35 @@ function ChartStudio() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const requestIdRef = useRef(0);
+  const chartRef = useRef(chart);
+  const pendingAutoApplyRef = useRef(false);
+
+  useEffect(() => {
+    chartRef.current = chart;
+  }, [chart]);
+
+  // The Electron preload exposes window.velokitDesktop before React mounts.
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.velokitDesktop?.isDesktop) {
+      setDesktopBridge(window.velokitDesktop);
+    }
+  }, []);
+
+  /** Restores locally cached audio (IndexedDB) for a chart that points at audio.mode = "local". */
+  const tryLoadCachedAudio = useCallback((target: VeloKitChart) => {
+    if (target.audio.mode !== "local") return;
+    void loadChartAudio(target.id)
+      .then(async (stored) => {
+        if (!stored) return;
+        const decoded = await decodeLocalAudio(stored.blob, stored.name);
+        if (chartRef.current.id !== target.id) return;
+        monoRef.current = decoded.mono;
+        setAudioInfo(decoded.audio);
+      })
+      .catch(() => {
+        // A missing or unreadable cache entry just leaves the audio unloaded.
+      });
+  }, []);
 
   // Resolve the starting chart from storage / URL once on mount.
   useEffect(() => {
@@ -453,7 +506,9 @@ function ChartStudio() {
       if (queryCustom) {
         const match = stored.find((item) => item.id === queryCustom);
         if (match) {
-          setChart(normalizeChart(match));
+          const normalised = normalizeChart(match);
+          setChart(normalised);
+          tryLoadCachedAudio(normalised);
           setMessage({ tone: "info", text: `Opened saved chart “${match.title}”.` });
         } else {
           setMessage({
@@ -470,7 +525,11 @@ function ChartStudio() {
         });
       } else if (!queryGroove && state.activeChartId) {
         const match = stored.find((item) => item.id === state.activeChartId);
-        if (match) setChart(normalizeChart(match));
+        if (match) {
+          const normalised = normalizeChart(match);
+          setChart(normalised);
+          tryLoadCachedAudio(normalised);
+        }
       }
     } catch (error) {
       setMessage({ tone: "error", text: `Could not read saved charts: ${errorMessage(error)}` });
@@ -509,6 +568,7 @@ function ChartStudio() {
   }, []);
 
   const handleChartChange = useCallback((next: VeloKitChart) => {
+    chartRef.current = next;
     setChart(next);
     setMessage(null);
   }, []);
@@ -544,6 +604,7 @@ function ChartStudio() {
       if (!validated.valid || !validated.chart) {
         return validated.errors[0]?.message ?? "Those chart details are not valid.";
       }
+      chartRef.current = validated.chart;
       setChart(validated.chart);
       return null;
     },
@@ -560,19 +621,22 @@ function ChartStudio() {
         return;
       }
       setDecoding(true);
+      pendingAutoApplyRef.current = false;
       setMessage({ tone: "info", text: `Decoding ${file.name} locally…` });
       resetAnalysis();
+      const targetChartId = chartRef.current.id;
       void decodeLocalAudio(file)
         .then(({ audio, mono }) => {
+          const base = chartRef.current;
           const durationSec = Math.round(audio.durationSec * 1000) / 1000;
-          const kept = chart.notes.filter((note) => note.timeSec <= durationSec - 0.001);
-          const dropped = chart.notes.length - kept.length;
+          const kept = base.notes.filter((note) => note.timeSec <= durationSec - 0.001);
+          const dropped = base.notes.length - kept.length;
           const candidate: VeloKitChart = {
-            ...chart,
+            ...base,
             audio: {
               mode: "local",
               durationSec: Math.max(MIN_AUDIO_SECONDS, durationSec),
-              offsetMs: chart.audio.offsetMs,
+              offsetMs: base.audio.offsetMs,
             },
             notes: kept,
           };
@@ -582,12 +646,14 @@ function ChartStudio() {
           }
           monoRef.current = mono;
           setAudioInfo(audio);
+          chartRef.current = validated.chart;
           setChart(validated.chart);
+          void saveChartAudio(targetChartId, file, { name: file.name }).catch(() => {});
           setMessage({
             tone: "success",
             text: `Decoded ${file.name}: ${audio.durationSec.toFixed(2)} s, ${audio.sampleRate} Hz, ${audio.channels} channel${
               audio.channels === 1 ? "" : "s"
-            }.${dropped > 0 ? ` Removed ${dropped} note${dropped === 1 ? "" : "s"} past the new duration.` : ""}`,
+            }.${dropped > 0 ? ` Removed ${dropped} note${dropped === 1 ? "" : "s"} past the new duration.` : ""} Audio cached on this machine for Play.`,
           });
         })
         .catch((error: unknown) => {
@@ -598,7 +664,7 @@ function ChartStudio() {
         })
         .finally(() => setDecoding(false));
     },
-    [chart, resetAnalysis],
+    [resetAnalysis],
   );
 
   const handleFileInput = (event: ChangeEvent<HTMLInputElement>): void => {
@@ -616,10 +682,13 @@ function ChartStudio() {
 
   const handleNewChart = useCallback(() => {
     resetAnalysis();
+    pendingAutoApplyRef.current = false;
     monoRef.current = null;
     setAudioInfo(null);
     try {
-      setChart(createBlankChart());
+      const blank = createBlankChart();
+      chartRef.current = blank;
+      setChart(blank);
       setMessage({
         tone: "info",
         text: "Started a blank 8-second synth chart at 100 BPM. Add notes or drop in audio to set the duration.",
@@ -646,12 +715,16 @@ function ChartStudio() {
   const handleOpenSaved = useCallback(
     (item: VeloKitChart) => {
       resetAnalysis();
+      pendingAutoApplyRef.current = false;
       monoRef.current = null;
       setAudioInfo(null);
-      setChart(normalizeChart(item));
+      const normalised = normalizeChart(item);
+      chartRef.current = normalised;
+      setChart(normalised);
+      tryLoadCachedAudio(normalised);
       setMessage({ tone: "info", text: `Opened saved chart “${item.title}”.` });
     },
-    [resetAnalysis],
+    [resetAnalysis, tryLoadCachedAudio],
   );
 
   const handleDeleteSaved = useCallback(
@@ -672,90 +745,208 @@ function ChartStudio() {
     [storage],
   );
 
+  const startAnalysis = useCallback(
+    (source: { mono: Float32Array; sampleRate: number; durationSec: number }, autoApply: boolean) => {
+      resetAnalysis();
+      pendingAutoApplyRef.current = autoApply;
+      setAnalysisError(null);
+      const sampleRate = source.sampleRate;
+      const maxSamples = Math.min(source.mono.length, Math.floor(MAX_ANALYZE_SECONDS * sampleRate));
+      const slice = source.mono.slice(0, maxSamples);
+      const parsedBpm = Number(acBpmText);
+      const bpm = acBpmText.trim() === "" || !Number.isFinite(parsedBpm) ? 0 : parsedBpm;
+      requestIdRef.current += 1;
+      const requestId = `ac-${requestIdRef.current}`;
+
+      let worker: Worker;
+      try {
+        worker = new Worker(new URL("../../workers/autoChart.worker.ts", import.meta.url));
+      } catch (error) {
+        pendingAutoApplyRef.current = false;
+        setAnalysisError(`The auto-chart worker could not start: ${errorMessage(error)}`);
+        return;
+      }
+      workerRef.current = worker;
+      setAnalysisRunning(true);
+      setAnalysisProgress(0.01);
+      setAnalysisStage("Starting worker");
+      const durationSec = source.durationSec;
+
+      worker.onmessage = (event: MessageEvent<AutoChartWorkerResponse>) => {
+        const data = event.data;
+        if (!data || data.requestId !== requestId) return;
+        if (data.type === "progress") {
+          setAnalysisProgress(Math.max(0, Math.min(1, data.progress)));
+          setAnalysisStage(data.stage);
+          return;
+        }
+        if (data.type === "result") {
+          setAnalysisResult(data.result);
+          setAnalysisRunning(false);
+          setAnalysisProgress(1);
+          setAnalysisStage("Analysis complete");
+          worker.terminate();
+          if (workerRef.current === worker) workerRef.current = null;
+          const clipped =
+            durationSec > MAX_ANALYZE_SECONDS + 0.5
+              ? ` Only the first ${MAX_ANALYZE_SECONDS} s were analyzed.`
+              : "";
+          let appliedSummary = "";
+          if (pendingAutoApplyRef.current) {
+            pendingAutoApplyRef.current = false;
+            const merged = mergeOnsetsIntoChart(chartRef.current, data.result.onsets, "replace");
+            if (merged.error || !merged.chart) {
+              setMessage({
+                tone: "error",
+                text: merged.error ?? "The auto-chart hits could not be applied.",
+              });
+            } else {
+              chartRef.current = merged.chart;
+              setChart(merged.chart);
+              const skippedNote =
+                merged.skipped > 0
+                  ? ` ${merged.skipped} hit${merged.skipped === 1 ? "" : "s"} skipped on the same pad within ${Math.round(MIN_SAME_PAD_GAP_SEC * 1000)} ms.`
+                  : "";
+              appliedSummary = ` Placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote}`;
+              setMessage({
+                tone: "success",
+                text: `Auto-chart placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote} Review the hits, fix pad labels if needed, then save and open in Play.`,
+              });
+            }
+          }
+          setAnalysisNote(
+            `Found ${data.result.onsets.length} candidate hit${data.result.onsets.length === 1 ? "" : "s"} using the ${
+              data.result.engine === "wasm" ? "Rust WASM detector" : "pure-TypeScript fallback detector"
+            }.${clipped}${appliedSummary}`,
+          );
+          return;
+        }
+        if (data.type === "error") {
+          pendingAutoApplyRef.current = false;
+          setAnalysisError(data.error);
+          setAnalysisRunning(false);
+          setAnalysisStage("");
+          worker.terminate();
+          if (workerRef.current === worker) workerRef.current = null;
+        }
+      };
+      worker.onerror = (event: ErrorEvent) => {
+        pendingAutoApplyRef.current = false;
+        setAnalysisError(`Worker error: ${event.message || "unknown failure"}`);
+        setAnalysisRunning(false);
+        setAnalysisStage("");
+        worker.terminate();
+        if (workerRef.current === worker) workerRef.current = null;
+      };
+
+      const request: AutoChartRequest = {
+        type: "analyze",
+        requestId,
+        samples: slice,
+        sampleRate,
+        bpm,
+        stepsPerBeat: acSteps,
+        sensitivity: acSensitivity,
+        minGapSec: acMinGap,
+      };
+      worker.postMessage(request, [slice.buffer as ArrayBuffer]);
+    },
+    [acBpmText, acMinGap, acSensitivity, acSteps, resetAnalysis],
+  );
+
   const handleRunAnalysis = useCallback(() => {
     const mono = monoRef.current;
     if (!mono || !audioInfo) {
       setAnalysisError("Load a local audio file first — the auto-chart worker analyses decoded samples only.");
       return;
     }
-    resetAnalysis();
-    setAnalysisError(null);
-    const sampleRate = audioInfo.sampleRate;
-    const maxSamples = Math.min(mono.length, Math.floor(MAX_ANALYZE_SECONDS * sampleRate));
-    const slice = mono.slice(0, maxSamples);
-    const parsedBpm = Number(acBpmText);
-    const bpm = acBpmText.trim() === "" || !Number.isFinite(parsedBpm) ? 0 : parsedBpm;
-    requestIdRef.current += 1;
-    const requestId = `ac-${requestIdRef.current}`;
+    startAnalysis(
+      { mono, sampleRate: audioInfo.sampleRate, durationSec: audioInfo.durationSec },
+      false,
+    );
+  }, [audioInfo, startAnalysis]);
 
-    let worker: Worker;
-    try {
-      worker = new Worker(new URL("../../workers/autoChart.worker.ts", import.meta.url));
-    } catch (error) {
-      setAnalysisError(`The auto-chart worker could not start: ${errorMessage(error)}`);
+  const handleYouTubeImport = useCallback(async () => {
+    if (!desktopBridge) {
+      setYoutubeError(
+        "YouTube import runs in the VeloKit Windows desktop app. In a browser tab, use Choose audio file below.",
+      );
       return;
     }
-    workerRef.current = worker;
-    setAnalysisRunning(true);
-    setAnalysisProgress(0.01);
-    setAnalysisStage("Starting worker");
-
-    worker.onmessage = (event: MessageEvent<AutoChartWorkerResponse>) => {
-      const data = event.data;
-      if (!data || data.requestId !== requestId) return;
-      if (data.type === "progress") {
-        setAnalysisProgress(Math.max(0, Math.min(1, data.progress)));
-        setAnalysisStage(data.stage);
-        return;
+    if (youtubeBusy) return;
+    const rawUrl = youtubeUrl.trim();
+    if (!rawUrl) {
+      setYoutubeError("Paste a YouTube video link first.");
+      return;
+    }
+    setYoutubeBusy(true);
+    setYoutubeError(null);
+    setYoutubeStatus("Fetching the audio track with the local yt-dlp helper…");
+    try {
+      const response = await desktopBridge.importYouTube(rawUrl);
+      if (!response.ok) throw new Error(response.error);
+      const payload = response.data;
+      if (!(payload.data instanceof ArrayBuffer) || payload.data.byteLength === 0) {
+        throw new Error("The YouTube import returned no audio data.");
       }
-      if (data.type === "result") {
-        setAnalysisResult(data.result);
-        setAnalysisRunning(false);
-        setAnalysisProgress(1);
-        setAnalysisStage("Analysis complete");
-        worker.terminate();
-        if (workerRef.current === worker) workerRef.current = null;
-        const clipped =
-          audioInfo.durationSec > MAX_ANALYZE_SECONDS + 0.5
-            ? ` Only the first ${MAX_ANALYZE_SECONDS} s were analyzed.`
-            : "";
-        setAnalysisNote(
-          `Found ${data.result.onsets.length} candidate hit${data.result.onsets.length === 1 ? "" : "s"} using the ${
-            data.result.engine === "wasm" ? "Rust WASM detector" : "pure-TypeScript fallback detector"
-          }.${clipped}`,
-        );
-        return;
+      if (payload.data.byteLength > MAX_AUDIO_BYTES) {
+        throw new Error("The imported audio is larger than the 200 MB studio limit.");
       }
-      if (data.type === "error") {
-        setAnalysisError(data.error);
-        setAnalysisRunning(false);
-        setAnalysisStage("");
-        worker.terminate();
-        if (workerRef.current === worker) workerRef.current = null;
+      setYoutubeStatus(`Fetched “${payload.title}”. Decoding audio locally…`);
+      const safeTitle = sanitizeFileName(payload.title, `youtube-${payload.videoId}`);
+      const file = new File([payload.data], `${safeTitle}.${payload.ext}`, { type: payload.mime });
+      const { audio, mono } = await decodeLocalAudio(file, `${safeTitle}.${payload.ext}`);
+      const durationSec = Math.round(audio.durationSec * 1000) / 1000;
+      const base = chartRef.current;
+      const candidate: VeloKitChart = {
+        ...base,
+        id: `yt-${payload.videoId}`,
+        title: (payload.title || safeTitle).slice(0, 160),
+        artist: (payload.artist || "YouTube").slice(0, 160),
+        license: "YouTube import for personal practice",
+        audio: {
+          mode: "local",
+          durationSec: Math.max(MIN_AUDIO_SECONDS, durationSec),
+          offsetMs: base.audio.offsetMs,
+        },
+        notes: [],
+      };
+      const validated = validateChart(candidate);
+      if (!validated.valid || !validated.chart) {
+        throw new Error(validated.errors[0]?.message ?? "Could not fit the chart to this audio.");
       }
-    };
-    worker.onerror = (event: ErrorEvent) => {
-      setAnalysisError(`Worker error: ${event.message || "unknown failure"}`);
-      setAnalysisRunning(false);
-      setAnalysisStage("");
-      worker.terminate();
-      if (workerRef.current === worker) workerRef.current = null;
-    };
-
-    const request: AutoChartRequest = {
-      type: "analyze",
-      requestId,
-      samples: slice,
-      sampleRate,
-      bpm,
-      stepsPerBeat: acSteps,
-      sensitivity: acSensitivity,
-      minGapSec: acMinGap,
-    };
-    worker.postMessage(request, [slice.buffer as ArrayBuffer]);
-  }, [acBpmText, acMinGap, acSensitivity, acSteps, audioInfo, resetAnalysis]);
+      monoRef.current = mono;
+      chartRef.current = validated.chart;
+      setAudioInfo(audio);
+      setChart(validated.chart);
+      setIsSaved(false);
+      pendingAutoApplyRef.current = true;
+      resetAnalysis();
+      const cached = await saveChartAudio(validated.chart.id, file, {
+        name: `${safeTitle}.${payload.ext}`,
+      });
+      setMessage({
+        tone: "info",
+        text: `Imported “${payload.title}” from YouTube: ${durationSec.toFixed(1)} s, ${audio.sampleRate} Hz. ${
+          cached ? "Audio cached on this machine for Play." : "Audio is loaded for this session only."
+        } Running auto-chart…`,
+      });
+      setYoutubeStatus("Detecting onsets in the auto-chart worker…");
+      startAnalysis(
+        { mono, sampleRate: audio.sampleRate, durationSec: audio.durationSec },
+        true,
+      );
+    } catch (error) {
+      pendingAutoApplyRef.current = false;
+      setYoutubeError(errorMessage(error));
+    } finally {
+      setYoutubeBusy(false);
+      setYoutubeStatus(null);
+    }
+  }, [desktopBridge, youtubeBusy, youtubeUrl, resetAnalysis, startAnalysis]);
 
   const handleCancelAnalysis = useCallback(() => {
+    pendingAutoApplyRef.current = false;
     workerRef.current?.terminate();
     workerRef.current = null;
     setAnalysisRunning(false);
@@ -774,46 +965,22 @@ function ChartStudio() {
         });
         return;
       }
-      const maxTime = Math.max(0, chart.audio.durationSec - 0.001);
-      const notes = mode === "replace" ? [] : [...chart.notes];
-      let added = 0;
-      let skipped = 0;
-      for (const onset of result.onsets) {
-        const timeSec =
-          Math.round(Math.min(maxTime, Math.max(0, onset.timeSec)) * 1_000_000) / 1_000_000;
-        const conflict = notes.some(
-          (note) =>
-            note.pad === onset.pad &&
-            Math.abs(note.timeSec - timeSec) < MIN_SAME_PAD_GAP_SEC + 1e-9,
-        );
-        if (conflict) {
-          skipped += 1;
-          continue;
-        }
-        const velocity = Math.round(Math.min(1, Math.max(0.05, onset.velocity)) * 1000) / 1000;
-        notes.push({
-          id: createNoteId(notes, timeSec, onset.pad),
-          timeSec,
-          pad: onset.pad,
-          hand: "ANY",
-          velocity,
-          ...(velocity >= 0.9 ? { accent: true } : {}),
-        });
-        added += 1;
-      }
-      const validated = validateChart({ ...chart, notes });
-      if (!validated.valid || !validated.chart) {
+      const merged = mergeOnsetsIntoChart(chart, result.onsets, mode);
+      if (merged.error || !merged.chart) {
         setMessage({
           tone: "error",
-          text: validated.errors[0]?.message ?? "The auto-chart hits could not be applied.",
+          text: merged.error ?? "The auto-chart hits could not be applied.",
         });
         return;
       }
-      setChart(validated.chart);
+      chartRef.current = merged.chart;
+      setChart(merged.chart);
       setMessage({
         tone: "success",
-        text: `${mode === "replace" ? "Replaced the chart with" : "Added"} ${added} hit${added === 1 ? "" : "s"}${
-          skipped > 0 ? ` (${skipped} skipped: same pad within ${Math.round(MIN_SAME_PAD_GAP_SEC * 1000)} ms)` : ""
+        text: `${mode === "replace" ? "Replaced the chart with" : "Added"} ${merged.added} hit${merged.added === 1 ? "" : "s"}${
+          merged.skipped > 0
+            ? ` (${merged.skipped} skipped: same pad within ${Math.round(MIN_SAME_PAD_GAP_SEC * 1000)} ms)`
+            : ""
         }. Review every hit on the timeline and fix pad labels before saving.`,
       });
     },
@@ -849,7 +1016,7 @@ function ChartStudio() {
 
   const audioLabel = useMemo(() => {
     if (audioInfo) return audioInfo.name;
-    if (chart.audio.mode === "local") return "local audio — re-upload after reload";
+    if (chart.audio.mode === "local") return "local audio — loading from cache or re-upload";
     if (chart.audio.mode === "url") return "audio URL reference";
     return null;
   }, [audioInfo, chart.audio.mode]);
@@ -916,11 +1083,11 @@ function ChartStudio() {
             <div className="studio-panel-head">
               <div>
                 <span className="eyebrow">Step 1</span>
-                <h2 id="studio-audio-title">Local audio</h2>
+                <h2 id="studio-audio-title">Audio source</h2>
                 <p>
-                  WAV, MP3, FLAC or OGG up to 200 MB and {MAX_AUDIO_SECONDS / 60} minutes. Decoded
-                  locally into mono peaks for the waveform strip and {ANALYSIS_SAMPLE_RATE / 1000} kHz
-                  samples for analysis.
+                  WAV, MP3, FLAC or OGG up to 200 MB and {MAX_AUDIO_SECONDS / 60} minutes, or a
+                  YouTube video link in the Windows desktop app. Decoded locally into mono peaks for
+                  the waveform strip and {ANALYSIS_SAMPLE_RATE / 1000} kHz samples for analysis.
                 </p>
               </div>
               <div className="button-row">
@@ -969,6 +1136,78 @@ function ChartStudio() {
                 tabIndex={-1}
                 aria-hidden="true"
               />
+            </div>
+
+            <div className="youtube-import" aria-labelledby="studio-youtube-title">
+              <div className="youtube-import-head">
+                <div>
+                  <strong id="studio-youtube-title">Import from YouTube link</strong>
+                  <span className="field-hint">
+                    {desktopBridge
+                      ? YOUTUBE_IMPORT_HINT
+                      : "Paste a YouTube link in the VeloKit Windows desktop app to fetch its audio, cache it for Play and auto-chart it. The browser build accepts local files only."}
+                  </span>
+                </div>
+                <span className={`youtube-badge${desktopBridge ? " is-desktop" : ""}`}>
+                  {desktopBridge ? "Desktop app" : "Desktop only"}
+                </span>
+              </div>
+              <form
+                className="youtube-import-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleYouTubeImport();
+                }}
+              >
+                <label className="sr-only" htmlFor="studio-youtube-url">
+                  YouTube video link
+                </label>
+                <input
+                  id="studio-youtube-url"
+                  type="text"
+                  inputMode="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="https://www.youtube.com/watch?v=…"
+                  value={youtubeUrl}
+                  onChange={(event) => {
+                    setYoutubeUrl(event.target.value);
+                    if (youtubeError) setYoutubeError(null);
+                  }}
+                  disabled={youtubeBusy || decoding}
+                  aria-label="YouTube video link"
+                />
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={!desktopBridge || youtubeBusy || decoding}
+                >
+                  {youtubeBusy ? "Importing…" : "Import & chart"}
+                </button>
+              </form>
+              {!desktopBridge ? (
+                <p className="field-hint">
+                  Running in a browser tab.{" "}
+                  <a
+                    className="text-link"
+                    href={DESKTOP_RELEASES_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Download the Windows app →
+                  </a>
+                </p>
+              ) : null}
+              {youtubeStatus ? (
+                <p className="inline-info" role="status">
+                  {youtubeStatus}
+                </p>
+              ) : null}
+              {youtubeError ? (
+                <p className="inline-alert" role="alert">
+                  {youtubeError}
+                </p>
+              ) : null}
             </div>
 
             {audioInfo ? (
@@ -1263,8 +1502,9 @@ function ChartStudio() {
             )}
             <p className="worklet-note">
               Charts are stored as validated <code>.velokit.json</code> records in{" "}
-              <code>localStorage</code>. Local audio files are not persisted, so a saved local-audio
-              chart asks for the same file again when you reopen it in Play.
+              <code>localStorage</code>. Imported local audio is cached in this browser&apos;s{" "}
+              <code>IndexedDB</code> (up to 160 MB per chart when space allows), so Studio and Play
+              can preload it on this machine without another upload.
             </p>
           </section>
         </aside>

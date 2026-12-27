@@ -1,0 +1,76 @@
+{
+  "name": "@velokit/desktop",
+  "version": "1.1.0",
+  "private": true,
+  "description": "VeloKit desktop shell: Windows installer and portable app around the local Next.js server, with YouTube audio import through yt-dlp.",
+  "author": "Sugat Bhattarai",
+  "license": "MIT",
+  "homepage": "https://github.com/Parrot-tries/velokit",
+  "main": "main.cjs",
+  "scripts": {
+    "test": "node --test test/*.test.cjs",
+    "fetch:ytdlp": "node scripts/fetch-ytdlp.mjs",
+    "prepare-runtime": "node scripts/prepare-runtime.mjs",
+    "start": "electron .",
+    "build:web": "node scripts/build-web.mjs",
+    "dist": "node scripts/build-web.mjs && node scripts/prepare-runtime.mjs && electron-builder --win nsis portable --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.parrot-tries.velokit",
+    "productName": "VeloKit",
+    "copyright": "Copyright © 2026 Sugat Bhattarai",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "lib/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "runtime",
+        "to": "runtime",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "bin/yt-dlp.exe",
+        "to": "bin/yt-dlp.exe"
+      }
+    ],
+    "win": {
+      "icon": "icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "VeloKit-Setup.${ext}",
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "VeloKit",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "VeloKit-Portable.${ext}"
+    }
+  }
+}

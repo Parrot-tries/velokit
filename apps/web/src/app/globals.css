@@ -1155,6 +1155,96 @@ input::placeholder {
   margin-top: 18px;
 }
 
+/* Desktop download sheet */
+
+.landing .dl-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 1px;
+  border: 1px solid var(--lp-rule-strong);
+  background: var(--lp-rule-strong);
+}
+
+.landing .dl-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--lp-card);
+}
+
+.landing .dl-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 20px 18px 22px;
+}
+
+.landing .dl-body .btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.landing .dl-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 14px 0 0;
+  list-style: none;
+  border-top: 1px solid var(--lp-rule);
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: var(--lp-body);
+}
+
+.landing .dl-facts strong {
+  color: var(--lp-ink);
+}
+
+.landing .dl-note {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--lp-rule);
+  font-size: 0.82rem;
+  line-height: 1.6;
+  color: var(--lp-muted);
+}
+
+.landing .dl-steps {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.landing .dl-steps li {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 12px;
+  padding: 15px 18px;
+  border-top: 1px solid var(--lp-rule);
+}
+
+.landing .dl-steps li:first-child {
+  border-top: none;
+}
+
+.landing .dl-steps strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--lp-ink);
+  font-size: 0.95rem;
+}
+
+.landing .dl-steps p {
+  color: var(--lp-body);
+  font-size: 0.86rem;
+  line-height: 1.58;
+}
+
 /* Closing block: ink panel, cream type */
 
 .landing .landing-cta {
@@ -1244,7 +1334,8 @@ input::placeholder {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .landing .repo-grid {
+  .landing .repo-grid,
+  .landing .dl-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -3292,6 +3383,83 @@ input::placeholder {
   font-size: 0.7rem;
   color: var(--faint);
   line-height: 1.4;
+}
+
+.youtube-import {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(16, 26, 43, 0.45);
+}
+
+.youtube-import-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.youtube-import-head strong {
+  display: block;
+  font-size: 0.9rem;
+}
+
+.youtube-badge {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.youtube-badge.is-desktop {
+  border-color: rgba(100, 245, 200, 0.45);
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.youtube-import-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.youtube-import-form input {
+  flex: 1 1 240px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.86rem;
+}
+
+.youtube-import-form input::placeholder {
+  color: var(--faint);
+}
+
+.youtube-import-form input:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.youtube-import-form input:disabled {
+  opacity: 0.55;
+}
+
+.youtube-import .inline-info,
+.youtube-import .inline-alert {
+  margin: 0;
 }
 
 .ac-warning {

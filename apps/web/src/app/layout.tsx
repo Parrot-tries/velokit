@@ -83,9 +83,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               studio. Starter grooves are CC0-1.0; the code is MIT licensed.
             </p>
             <p className="site-footer-meta">
-              Everything runs locally in your browser: no accounts, no uploads, no stream
-              ripping. Bring your own audio files, Standard MIDI files or{" "}
-              <code>.velokit.json</code> charts.
+              The web app runs locally in your browser: no accounts, no uploads. Bring local audio
+              files, Standard MIDI files or <code>.velokit.json</code> charts, or use the Windows
+              desktop app to import YouTube audio through yt-dlp and cache it on your machine.
             </p>
           </div>
         </footer>

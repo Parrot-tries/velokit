@@ -19,6 +19,11 @@ apps/web/public/worklets/
 crates/velokit-dsp/pkg/
 apps/web/public/wasm/
 
+# Desktop build output
+apps/desktop/runtime/
+apps/desktop/release/
+apps/desktop/bin/
+
 # Tests
 coverage/
 playwright-report/

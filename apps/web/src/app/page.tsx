@@ -5,9 +5,45 @@ import {
   countBars,
 } from "@velokit/chart-schema";
 
+const APP_VERSION = "1.1.0";
 const REPO_URL = "https://github.com/Parrot-tries/velokit";
 const RELEASES_URL = `${REPO_URL}/releases`;
 const DOCS_URL = `${REPO_URL}/tree/main/docs`;
+const SETUP_EXE_URL = `${REPO_URL}/releases/latest/download/VeloKit-Setup.exe`;
+const PORTABLE_EXE_URL = `${REPO_URL}/releases/latest/download/VeloKit-Portable.exe`;
+
+const DOWNLOAD_STEPS = [
+  {
+    step: "01",
+    title: "Run the installer",
+    body:
+      "Double-click VeloKit-Setup.exe. If Windows SmartScreen appears, choose More info, then Run anyway. The build is not code-signed yet.",
+  },
+  {
+    step: "02",
+    title: "Pick a folder and install",
+    body:
+      "Keep the default per-user location or choose another folder. Setup adds a desktop shortcut and a Start Menu entry named VeloKit. The portable exe skips this step.",
+  },
+  {
+    step: "03",
+    title: "Open Studio and paste a YouTube link",
+    body:
+      "Use a public youtube.com/watch?v=… or youtu.be/… link, then press Import & chart. The app fetches the audio on this machine with yt-dlp, decodes it, caches it and starts the auto-chart worker.",
+  },
+  {
+    step: "04",
+    title: "Review the hits, save, practice",
+    body:
+      "Fix any pad labels on the timeline, press Save to browser, then Open in Play. The audio preloads from the local cache, so there is no second upload.",
+  },
+  {
+    step: "05",
+    title: "No install? Use the browser build",
+    body:
+      "Every route on this site runs in a browser tab with local audio files, MIDI files and .velokit.json charts. YouTube import and the audio cache are desktop-only.",
+  },
+] as const;
 
 const HERO_PADS = [
   { short: "KICK", name: "Kick", key: "Space", color: "#d97706" },
@@ -76,7 +112,7 @@ const ARCHITECTURE_HIGHLIGHTS = [
     number: "06",
     title: "Charts that stay yours",
     body:
-      "Every chart is a validated .velokit.json file. Import .mid files, load local WAV / MP3 / FLAC / OGG audio, edit notes on a zoomable waveform timeline and export. No scrapers, no stream rippers, no accounts.",
+      "Every chart is a validated .velokit.json file. Import .mid files, load local WAV / MP3 / FLAC / OGG audio, edit notes on a zoomable waveform timeline and export. The Windows app adds a YouTube link field that fetches audio through yt-dlp and caches it locally for Play.",
   },
 ];
 
@@ -101,13 +137,14 @@ const QUICK_START = [
     step: "Step 3",
     title: "Make a chart your own",
     body:
-      "Upload a local drum recording in Studio, run the experimental auto-chart worker, fix hits on the timeline, then save and practice it in Play.",
+      "In the Windows app, paste a YouTube link to fetch and auto-chart the audio. Everywhere else, upload a local drum recording in Studio, run the auto-chart worker, fix hits on the timeline, then save and practice it in Play.",
     href: "/studio",
     linkLabel: "Open chart studio",
   },
 ];
 
 const MONOREPO_TREE = `apps/web/                Next.js 16 client, routes, worklets
+apps/desktop/            Electron shell, yt-dlp import, NSIS + portable exe
 packages/chart-schema/   Zod contract, timing math, CC0 grooves
 crates/velokit-dsp/      Rust validator, MIDI parser, onset DSP, WASM
 docs/                    architecture, chart-format-v1, troubleshooting
@@ -116,15 +153,16 @@ docs/                    architecture, chart-format-v1, troubleshooting
 const BUILD_COMMANDS = `pnpm install
 pnpm dev                # http://localhost:3000
 pnpm build              # worklets + Next.js build
-pnpm -r test            # schema, hit detector, storage
+pnpm --filter @velokit/desktop dist   # Windows setup + portable exe
+pnpm -r test            # schema, web, desktop tests
 pnpm wasm:build         # optional Rust DSP -> WASM
 cargo test --workspace`;
 
 const REPO_FACTS = [
-  ["45", "TypeScript unit tests"],
+  ["56", "TypeScript unit tests"],
   ["19", "Rust DSP tests"],
+  ["7", "Desktop shell unit tests"],
   ["9", "Playwright browser checks"],
-  ["3", "CI jobs: Web, Rust, WASM"],
 ] as const;
 
 function HeroHighway() {
@@ -263,7 +301,7 @@ export default function LandingPage() {
 
         <section className="hero" aria-labelledby="hero-title">
           <div className="hero-copy">
-            <span className="lp-stamp">Open source · MIT license · v1.0.0</span>
+            <span className="lp-stamp">Open source · MIT license · v{APP_VERSION}</span>
             <h1 id="hero-title" className="hero-title">
               Learn drums on a <em>falling-note highway</em> built for real practice.
             </h1>
@@ -271,13 +309,21 @@ export default function LandingPage() {
               VeloKit is a rhythm game and a practice studio in one. Play along with a click-accurate
               AudioWorklet clock, a canvas note highway and a playable ten-piece SVG kit through your
               keyboard or Web MIDI drums. Then slow it down, loop two bars, read your timing bias and
-              build your own charts from local audio or MIDI files.
+              build charts from local audio, MIDI files or a pasted YouTube link in the Windows app.
             </p>
             <div className="hero-actions">
-              <Link href="/play" className="btn btn-primary btn-lg">
+              <a
+                href={SETUP_EXE_URL}
+                className="btn btn-primary btn-lg"
+                target="_blank"
+                rel="noopener"
+              >
+                Download for Windows
+              </a>
+              <Link href="/play" className="btn btn-chip btn-lg">
                 Start practicing
               </Link>
-              <Link href="/studio" className="btn btn-chip btn-lg">
+              <Link href="/studio" className="btn btn-ghost btn-lg">
                 Open chart studio
               </Link>
               <Link href="/calibrate" className="btn btn-ghost btn-lg">
@@ -323,15 +369,96 @@ export default function LandingPage() {
         </section>
       </div>
 
+      <section className="landing-section" id="download" aria-labelledby="download-title">
+        <div className="lp-wrap">
+          <div className="section-head">
+            <span className="eyebrow">Windows desktop app · v{APP_VERSION}</span>
+            <h2 id="download-title">Install it, paste a YouTube link, get a chart</h2>
+            <p>
+              The Windows app wraps the same Studio in a desktop window, serves it from 127.0.0.1
+              without browser flags and bundles yt-dlp so a pasted YouTube link becomes a decoded
+              audio track, a cached Play asset and a first-pass drum chart.
+            </p>
+          </div>
+          <div className="dl-grid">
+            <div className="dl-panel">
+              <div className="repo-panel-head">
+                <span>Download</span>
+                <span>Windows 10/11 · x64</span>
+              </div>
+              <div className="dl-body">
+                <a
+                  href={SETUP_EXE_URL}
+                  className="btn btn-primary btn-lg dl-primary"
+                  target="_blank"
+                  rel="noopener"
+                >
+                  Download VeloKit-Setup.exe
+                </a>
+                <a
+                  href={PORTABLE_EXE_URL}
+                  className="btn btn-chip btn-lg"
+                  target="_blank"
+                  rel="noopener"
+                >
+                  Portable VeloKit-Portable.exe
+                </a>
+                <ul className="dl-facts">
+                  <li>
+                    <strong>Installer</strong> per-user, choose your folder, adds Start Menu and
+                    desktop shortcuts
+                  </li>
+                  <li>
+                    <strong>Portable</strong> one exe, no install step, same app and local server
+                  </li>
+                  <li>
+                    <strong>Unsigned build</strong> SmartScreen may say “Windows protected your PC”:
+                    More info, then Run anyway
+                  </li>
+                  <li>
+                    <strong>Network</strong> internet is needed only for YouTube imports; practice,
+                    DSP and storage stay on this machine
+                  </li>
+                </ul>
+                <p className="dl-note">
+                  Recognition is a best-effort estimate, not a studio transcription. The detector
+                  snaps onsets to a phase-aligned grid and labels pads from five frequency bands, so
+                  ghost notes, toms and cymbal bleed still need a pass on the timeline before you
+                  save. Timing during play uses pre-decoded audio and calibrated offsets, so no
+                  download or network delay touches a hit.
+                </p>
+              </div>
+            </div>
+            <div className="dl-panel">
+              <div className="repo-panel-head">
+                <span>Install guide</span>
+                <span>About two minutes</span>
+              </div>
+              <ol className="dl-steps">
+                {DOWNLOAD_STEPS.map((item) => (
+                  <li key={item.step}>
+                    <span className="step-num">{item.step}</span>
+                    <div>
+                      <strong>{item.title}</strong>
+                      <p>{item.body}</p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section className="landing-section" aria-labelledby="quick-start-title">
         <div className="lp-wrap">
           <div className="section-head">
             <span className="eyebrow">Quick start</span>
             <h2 id="quick-start-title">Three steps from first tap to full track</h2>
             <p>
-              No account, no install, no sample library to download. Every tool below works in the
-              same browser tab and keeps your settings, custom charts and practice history in local
-              storage.
+              No account and no sample library to download. Every tool below works in the same
+              browser tab, and the Windows app adds YouTube import plus a local audio cache. Settings,
+              custom charts and practice history stay on your machine.
             </p>
           </div>
           <div className="step-grid">
@@ -452,7 +579,10 @@ export default function LandingPage() {
             </div>
           </div>
           <div className="repo-links">
-            <a href={REPO_URL} className="btn btn-primary btn-lg" target="_blank" rel="noopener">
+            <a href={SETUP_EXE_URL} className="btn btn-primary btn-lg" target="_blank" rel="noopener">
+              Download VeloKit-Setup.exe
+            </a>
+            <a href={REPO_URL} className="btn btn-chip btn-lg" target="_blank" rel="noopener">
               GitHub repository ↗
             </a>
             <a href={RELEASES_URL} className="btn btn-chip btn-lg" target="_blank" rel="noopener">
@@ -482,7 +612,7 @@ export default function LandingPage() {
                 Practice Pocket Backbeat
               </Link>
               <Link href="/studio" className="btn btn-chip btn-lg">
-                Build a chart from audio
+                Open Chart Studio
               </Link>
             </div>
           </div>

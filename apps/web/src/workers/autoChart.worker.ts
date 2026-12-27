@@ -1,4 +1,5 @@
 import type { DrumPadId } from "@velokit/chart-schema";
+import { phaseQuantizeOnsets } from "@/engine/autoChartPost";
 
 export interface AutoChartRequest {
   type: "analyze";
@@ -280,26 +281,6 @@ function estimateBpm(flux: Float32Array, frameRate: number): number | null {
   return bestScore > 0 ? Math.round(bestBpm * 10) / 10 : null;
 }
 
-function quantize(
-  onsets: AutoChartOnset[],
-  bpm: number,
-  stepsPerBeat: number,
-): AutoChartOnset[] {
-  if (!(bpm > 0) || stepsPerBeat <= 0) return onsets;
-  const stepSec = 60 / bpm / stepsPerBeat;
-  const slots = new Map<string, AutoChartOnset>();
-  for (const onset of onsets) {
-    const gridIndex = Math.max(0, Math.round(onset.timeSec / stepSec));
-    const key = `${gridIndex}:${onset.pad}`;
-    const snapped: AutoChartOnset = { ...onset, timeSec: gridIndex * stepSec };
-    const existing = slots.get(key);
-    if (!existing || snapped.strength > existing.strength) slots.set(key, snapped);
-  }
-  return [...slots.values()].sort(
-    (a, b) => a.timeSec - b.timeSec || a.pad.localeCompare(b.pad),
-  );
-}
-
 function medianOfWindow(flux: Float32Array, center: number, radius: number): number {
   const start = Math.max(0, center - radius);
   const end = Math.min(flux.length, center + radius + 1);
@@ -455,10 +436,9 @@ function runFallbackAnalysis(
   });
 
   if (estimatedBpm !== null && request.stepsPerBeat > 0) {
-    onsets = quantize(onsets, estimatedBpm, request.stepsPerBeat).map((onset) => ({
-      ...onset,
-      timeSec: Math.min(analyzedSec, onset.timeSec),
-    }));
+    // Phase-aligned snapping keeps the groove's real downbeat offset instead
+    // of forcing every hit onto a grid that starts at t = 0.
+    onsets = phaseQuantizeOnsets(onsets, estimatedBpm, request.stepsPerBeat, analyzedSec);
   }
 
   reportProgress(1, "Analysis complete");
@@ -498,6 +478,14 @@ async function handleAnalyze(request: AutoChartRequest): Promise<void> {
       post({ type: "progress", requestId: request.requestId, progress: 0.35, stage: "Running WASM detector" });
       const wasmResult = runWasmAnalysis(safeRequest, wasm);
       if (wasmResult) {
+        if (wasmResult.estimatedBpm !== null && safeRequest.stepsPerBeat > 0) {
+          wasmResult.onsets = phaseQuantizeOnsets(
+            wasmResult.onsets,
+            wasmResult.estimatedBpm,
+            safeRequest.stepsPerBeat,
+            wasmResult.analyzedSec,
+          );
+        }
         post({ type: "result", requestId: request.requestId, result: wasmResult });
         return;
       }
