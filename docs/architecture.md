@@ -54,22 +54,27 @@ mode, so they need no audio files.
 
 ```
 DrumSynth (livePad bus) ──► liveBus ─┐
-                                     ├─► masterGain (0.9) ─► ClockEngineProcessor worklet ─► destination
-scheduleBus (clicks + guide hits) ───┤                              │
-AudioBufferSourceNode chunks ────────┘                              ├─ SAB telemetry (isolated)
-                                                                    └─ MessagePort telemetry (fallback)
+scheduleBus (clicks + guide hits) ───┼─► masterGain (0.8) ─► limiter ─► ClockEngineProcessor ─► destination
+AudioBufferSourceNode chunks ────────┘   (threshold −8 dB, knee 4,    ├─ SAB telemetry (isolated)
+                                          ratio 12, 1 ms attack)      └─ MessagePort telemetry (fallback)
 ```
 
 `ensureAudioReady()` lazily creates the `AudioContext` (`latencyHint: "interactive"`), `masterGain`,
-`liveBus`, `scheduleBus` and `DrumSynth`, then loads `/worklets/clock-engine.worklet.js` through
-`audioWorklet.addModule` and inserts the clock node between `masterGain` and `destination`. If
-AudioWorklet is unavailable or fails, `masterGain` connects directly to `destination` and the app keeps
-working without worklet telemetry. A processor error handler rewires output the same way.
+the master limiter, `liveBus`, `scheduleBus` and `DrumSynth`, then loads
+`/worklets/clock-engine.worklet.js` through `audioWorklet.addModule` and routes the limiter output
+into the clock node. If AudioWorklet is unavailable or fails, or the processor errors later,
+`routeMasterOutput` connects the limiter directly to `destination` and the app keeps working without
+worklet telemetry.
 
-`DrumSynth` is a deterministic synthesis kit: each of the ten pads maps to an oscillator/noise recipe
-(kick pitch-swept sine body, snare noise + tone, metallic FM hats with choke for the open hat, toms,
-crashes, ride). `trigger(pad, when, velocity, destination, gain)` schedules nodes precisely on the
-AudioContext clock; `triggerClick` schedules metronome accents. `chokeOpenHat` silences the open hat.
+`DrumSynth` is an offline, sample-free acoustic-model synthesis kit. Each of the ten pads layers a
+tuned membrane (pitch-dropping sine/triangle modes with soft saturation), a stick or beater transient,
+and an instrument-specific noise or metallic body, then pans the voice like a drummer's seat and
+sends it to one shared synthesised room impulse per destination. The kit generates three shared
+buffers per `AudioContext` (white noise, inharmonic metal cluster, room impulse) and reuses them.
+`trigger(pad, when, velocity, destination, gain)` schedules short-lived voices on the AudioContext
+clock; `triggerClick` schedules woodblock-style metronome accents; `chokeOpenHat` silences a ringing
+open hat with a 22 ms fade and is called when the closed hat arrives. Per-hit pitch and noise-offset
+humanisation keeps repeated strokes from sounding stepped.
 
 ### 3.2 Transport timing model
 
@@ -113,8 +118,10 @@ the stored setting.
 beats remaining. Because the chart/audio anchors sit after the pre-roll, the first audio chunk and
 chart note land exactly when the count-in ends, and the highway clock stays at zero. `isCountingIn()`
 makes Play skip hit judging and miss sweeps during the pre-roll. Pausing during the count-in re-arms
-it for the next Play; resuming from a pause mid-song or seeking skips it. The `Count-in` chip under
-Sound persists the choice in `localStorage` (`velokit.count-in.v1`).
+it for the next Play; resuming from a pause mid-song or seeking skips it. A re-anchor back to the top
+while the count-in is active (for example a speed change or Easy toggle) re-arms the count-in at the
+new tempo instead of dropping into the song. The `Count-in` chip under Sound persists the choice in
+`localStorage` (`velokit.count-in.v1`).
 
 Buffer audio uses direct `AudioBufferSourceNode` scheduling, not worklet DSP:
 
@@ -394,6 +401,7 @@ The crate forbids `unwrap()` on parsing paths, compiles clean under
 | --- | --- | --- |
 | Schema/timing | `packages/chart-schema/src/__tests__/schema.test.ts` | Zod validation, normalization, overlaps, beat/time conversions, grid snapping, starter grooves, serialization, filtering, note ids |
 | Judging | `apps/web/src/__tests__/HitDetector.test.ts` | Formula, window boundaries, stray presses, auto-miss, loop re-arm, summaries, bias |
+| Drum kit | `apps/web/src/__tests__/DrumSynth.test.ts` | Layered pad voices, distinct voicings, saturation and panning, tail lengths, open-hat choke/replacement, shared buffers, silent/invalid triggers, metronome click |
 | Storage | `apps/web/src/__tests__/Storage.test.ts` | Defaults, validation, v0 migration, calibration, settings, charts, history limits, backup round-trip |
 | Rust DSP | `crates/velokit-dsp/tests/dsp_tests.rs` | Schema serde round-trips, validation parity, MIDI parsing edge cases, onset detection on synthetic audio, quantization, WASM JSON envelopes |
 | Browser | `apps/web/e2e/*.spec.ts` | Landing, play URL state, keyboard trigger, telemetry drawer, studio timeline + save, calibration wizard save, live playback + worklet telemetry + A-B loop wrap, local WAV decode + worker fallback + apply hits |

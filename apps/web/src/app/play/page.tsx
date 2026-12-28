@@ -864,6 +864,13 @@ function PlayStudio() {
       .then((buffer) => {
         engine.setAudioBuffer(buffer);
         setAudioName(file.name);
+        // Loading audio onto a starter synth groove makes it a recorded song, so
+        // synthetic guide hits stay off unless the player turns them on explicitly.
+        setBaseChart((current) =>
+          current.audio.mode === "synth"
+            ? { ...current, audio: { ...current.audio, mode: "local" } }
+            : current,
+        );
         if (baseChart.audio.mode === "local") {
           void saveChartAudio(baseChart.id, file, { name: file.name }).catch(() => {});
         }

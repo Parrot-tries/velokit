@@ -106,6 +106,7 @@ function isFiniteNumber(value: unknown): value is number {
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
   private liveBus: GainNode | null = null;
   private scheduleBus: GainNode | null = null;
   private synth: DrumSynth | null = null;
@@ -293,7 +294,18 @@ export class AudioEngine {
       const ctx = new Ctor({ latencyHint: "interactive" });
       this.ctx = ctx;
       this.masterGain = ctx.createGain();
-      this.masterGain.gain.value = 0.9;
+      this.masterGain.gain.value = 0.8;
+      // Drum-bus limiting keeps stacked hits and guide layers under full scale
+      // without softening single-pad dynamics.
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -8;
+      limiter.knee.value = 4;
+      limiter.ratio.value = 12;
+      limiter.attack.value = 0.001;
+      limiter.release.value = 0.12;
+      this.masterGain.connect(limiter);
+      limiter.connect(ctx.destination);
+      this.limiter = limiter;
       this.liveBus = ctx.createGain();
       this.liveBus.gain.value = 1;
       this.liveBus.connect(this.masterGain);
@@ -316,7 +328,6 @@ export class AudioEngine {
     if (this.workletInitPromise) return this.workletInitPromise;
     this.workletAttempted = true;
     const ctx = this.ctx;
-    const master = this.masterGain;
     this.workletInitPromise = (async () => {
       try {
         if (!ctx.audioWorklet) throw new Error("AudioWorklet is unavailable");
@@ -344,19 +355,13 @@ export class AudioEngine {
         node.onprocessorerror = () => {
           this.handleWorkletProcessorError();
         };
-        master.disconnect();
-        master.connect(node);
         node.connect(ctx.destination);
+        this.routeMasterOutput(node);
         this.workletActive = true;
       } catch {
         this.workletActive = false;
         this.workletNode = null;
-        try {
-          master.disconnect();
-          master.connect(ctx.destination);
-        } catch {
-          // Output routing will be retried when the context is next unlocked.
-        }
+        this.routeMasterOutput(ctx.destination);
       }
     })();
     try {
@@ -392,12 +397,22 @@ export class AudioEngine {
   private handleWorkletProcessorError(): void {
     this.workletActive = false;
     this.workletNode = null;
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx) return;
+    this.routeMasterOutput(this.ctx.destination);
+  }
+
+  /** Connects the compressed master bus to the final output stage (worklet or speakers). */
+  private routeMasterOutput(target: AudioNode): void {
+    const master = this.masterGain;
+    const limiter = this.limiter;
+    if (!master || !limiter) return;
     try {
-      this.masterGain.disconnect();
-      this.masterGain.connect(this.ctx.destination);
+      master.disconnect();
+      limiter.disconnect();
+      master.connect(limiter);
+      limiter.connect(target);
     } catch {
-      // Ignore duplicate disconnect errors.
+      // Output routing will be retried when the context is next unlocked.
     }
   }
 
@@ -458,26 +473,8 @@ export class AudioEngine {
     this.replaceScheduleBus();
     this.cancelAudioChunks();
     const leadStart = ctx.currentTime + START_LEAD_SEC;
-    let countInDuration = 0;
-    this.countInActive = false;
-    if (useCountIn && this.chart) {
-      const bpm = clamp(this.chart.tempo.bpm, 20, 400);
-      const total = this.countInBeats;
-      // Clicks follow the practice speed so the count-in pulse matches the slowed chart.
-      const beatSec = 60 / bpm / this.playbackRate;
-      countInDuration = total * beatSec;
-      this.countInTotal = total;
-      this.countInBeatSec = beatSec;
-      this.countInEndCtx = leadStart + countInDuration;
-      this.countInActive = true;
-      this.countInReportedRemaining = total;
-      if (this.synth && this.scheduleBus) {
-        for (let index = 0; index < total; index += 1) {
-          this.synth.triggerClick(leadStart + index * beatSec, index === 0, this.scheduleBus);
-        }
-      }
-      this.emit({ type: "countin", active: true, beatsRemaining: total, beatsTotal: total });
-    }
+    const countInDuration = useCountIn && this.chart ? this.armCountIn(leadStart) : 0;
+    if (countInDuration === 0) this.countInActive = false;
     this.anchorCtxTime = leadStart + countInDuration;
     this.anchorSongTime = start;
     this.anchorRawSong = start;
@@ -491,6 +488,29 @@ export class AudioEngine {
     this.startScheduler();
     this.emit({ type: "state", state: "playing", songTimeSec: start });
     this.scheduleWindow();
+  }
+
+  /**
+   * Schedules the pre-roll clicks starting at `leadStart` and returns the total
+   * duration. Clicks follow the practice speed so the pulse matches the slowed chart.
+   */
+  private armCountIn(leadStart: number): number {
+    const chart = this.chart;
+    if (!chart || this.countInBeats <= 0 || !this.synth || !this.scheduleBus) return 0;
+    const bpm = clamp(chart.tempo.bpm, 20, 400);
+    const total = this.countInBeats;
+    const beatSec = 60 / bpm / this.playbackRate;
+    const countInDuration = total * beatSec;
+    this.countInTotal = total;
+    this.countInBeatSec = beatSec;
+    this.countInEndCtx = leadStart + countInDuration;
+    this.countInActive = true;
+    this.countInReportedRemaining = total;
+    for (let index = 0; index < total; index += 1) {
+      this.synth.triggerClick(leadStart + index * beatSec, index === 0, this.scheduleBus);
+    }
+    this.emit({ type: "countin", active: true, beatsRemaining: total, beatsTotal: total });
+    return countInDuration;
   }
 
   private finishCountIn(notify: boolean): void {
@@ -779,6 +799,7 @@ export class AudioEngine {
       void ctx.close().catch(() => undefined);
     }
     this.masterGain = null;
+    this.limiter = null;
     this.liveBus = null;
     this.scheduleBus = null;
     this.synth = null;
@@ -825,6 +846,24 @@ export class AudioEngine {
     }
     let start = clamp(targetSongSec, 0, Math.max(0, this.songDuration - 0.001));
     if (this.loop) start = this.normalizeLoopPosition(start);
+    // A re-anchor at the top while counting in (speed change, Easy toggle, audio
+    // attach) restarts the count-in at the new tempo instead of dropping into the song.
+    if (this.countInActive && start <= 0.001 && this.chart && this.countInBeats > 0) {
+      this.replaceScheduleBus();
+      this.cancelAudioChunks();
+      const leadStart = ctx.currentTime + leadSec;
+      const countInDuration = this.armCountIn(leadStart);
+      this.anchorCtxTime = leadStart + countInDuration;
+      this.anchorSongTime = 0;
+      this.anchorRawSong = 0;
+      this.lastMappedSong = 0;
+      this.scheduledRawUntil = -1e-6;
+      this.audioLoopCursorRaw = 0;
+      this.wallSamples = [];
+      this.scheduleInitialAudioChunk();
+      this.scheduleWindow();
+      return;
+    }
     if (this.countInActive) {
       this.pendingCountIn = false;
       this.finishCountIn(true);

@@ -283,7 +283,7 @@ export function TransportBar({
               className={`btn btn-chip${guide ? " is-active" : ""}`}
               onClick={onToggleGuide}
               aria-pressed={guide}
-              title="Synthetic drum hits that play the chart notes for you (off by default on recorded songs)"
+              title="Built-in drum hits that play the chart notes for you (off by default on recorded songs)"
             >
               Guide hits
             </button>

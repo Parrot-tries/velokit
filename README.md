@@ -2,14 +2,15 @@
 
 An open-source drum-learning rhythm game and practice studio that runs entirely in the browser.
 
-VeloKit pairs a falling-note canvas highway with a playable ten-piece SVG drum kit, a sample-accurate
-AudioWorklet clock, Web MIDI Learn, a guided latency calibration wizard and a waveform chart editor.
+VeloKit pairs a falling-note canvas highway with a playable ten-piece SVG drum kit, an
+acoustic-modelled synthesis engine (no sample packs), a sample-accurate AudioWorklet clock, Web MIDI
+Learn, a guided latency calibration wizard and a waveform chart editor.
 It runs in a browser tab and ships as a Windows desktop app. No accounts, no uploads: bring local
 audio files, Standard MIDI files or `.velokit.json` charts, start immediately with four bundled CC0
 grooves synthesized in real time, or paste a YouTube link in the desktop app to fetch its audio on
 your machine, cache it and run the auto-chart worker.
 
-- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.2.0)
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.3.0)
 - **Windows installer:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe>
 - **Portable exe:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Portable.exe>
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
@@ -234,7 +235,8 @@ AudioWorklet, Canvas and Web Animations fall back gracefully where features are 
 
 - Code: MIT (see [LICENSE](LICENSE)).
 - Starter grooves (`pocket-backbeat`, `ghost-note-funk`, `linear-fill-study`, `half-time-shuffle`):
-  CC0-1.0, authored for VeloKit and synthesized at runtime.
+  CC0-1.0, authored for VeloKit. All drum, cymbal and metronome sounds are modelled and synthesized at
+  runtime by the built-in `DrumSynth` kit; there are no recorded sample files to license or download.
 - `yt-dlp` is fetched from its official GitHub releases into `apps/desktop/bin` for packaging and is
   distributed under the Unlicense; it is not stored in this repository.
 - Local audio you load stays on your machine: in memory for `audio.url` charts fetched with CORS, and

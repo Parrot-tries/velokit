@@ -61,6 +61,10 @@ const GLOSSARY = [
     meaning: "An optional 30-second tap test that measures your speaker and keyboard delay. Play first, calibrate later if scores feel off.",
   },
   {
+    term: "Kit sounds",
+    meaning: "Every pad is modelled on a real acoustic drum: tuned head, stick attack, shell or wire noise, cymbal wash, stereo placement and one shared room, synthesized live so nothing needs downloading.",
+  },
+  {
     term: "Auto-chart",
     meaning: "VeloKit's estimate of the drum hits in a song. It is approximate, so expect a few wrong pad labels or missed ghost notes. It only keeps sharp, noise-like drum attacks, so a song without drums usually gives few or no hits.",
   },

@@ -17,19 +17,29 @@ are no longer around. Work through the matching section below.
 ## Playback starts with four clicks
 
 That is the count-in: four metronome beats at the chart tempo (scaled by practice speed) before the
-first block and audio sample. The highway shows a Count-in overlay with the beats remaining. To skip
-it, turn off the **Count-in** chip under Sound; the choice is remembered. Resuming after a pause
-mid-song never replays the count-in.
+first block and audio sample. The highway shows a Count-in overlay with the beats remaining. Changing
+the practice speed (or toggling Easy mode) during those clicks restarts the count-in at the new
+tempo. To skip it, turn off the **Count-in** chip under Sound; the choice is remembered. Resuming
+after a pause mid-song never replays the count-in.
 
 ## Extra drums on a song with no drums
 
-- **Guide hits** are synthetic drum sounds that play the chart notes. They start **off** for recorded
+- **Guide hits** are built-in drum sounds that play the chart notes. They start **off** for recorded
   audio (local files and YouTube imports) so VeloKit does not add drums to a drumless track; check
   the **Guide hits** button under Sound is off. Starter grooves keep their own setting.
 - If the song truly has no drums and auto-chart still placed a few hits, the detector's percussion
   gate kept a few sharp transients (clicks, plucks, consonants). Delete them on the Studio timeline,
   or raise **Minimum gap** / lower **Sensitivity** and run auto-chart again. A handful of stray hits
   in a drumless recording is expected from an approximate detector.
+
+## Drum pad sounds feel quiet or thin on laptop speakers
+
+VeloKit's kit is synthesized, not sampled. Kick, tom and floor-tom energy sits mostly below 250 Hz,
+so tiny laptop speakers cannot reproduce the body; use headphones or speakers with a woofer. The
+kick and toms carry stick/beater upper layers so they stay audible on small speakers, and the master
+bus has a limiter so stacked hits and guide layers do not clip. If a pad sounds wrong after a browser
+update, reload the page to rebuild the generated noise, metal, room buffers and voices on a fresh
+`AudioContext`.
 
 ## The clock worklet is offline ("worklet idle")
 

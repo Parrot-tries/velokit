@@ -143,6 +143,36 @@ test.describe("VeloKit beginner path", () => {
     expect(errors).toEqual([]);
   });
 
+  test("changing speed during the count-in restarts the count-in instead of skipping it", async ({
+    page,
+  }) => {
+    const errors = collectPageErrors(page);
+    await page.goto("/play?groove=pocket-backbeat");
+    await expect(page.getByRole("heading", { level: 1, name: "Pocket Backbeat" })).toBeVisible();
+
+    await page.getByRole("button", { name: /play playback/i }).click();
+    const overlay = page.locator(".count-in-overlay");
+    await expect(overlay).toBeVisible();
+
+    await page.getByLabel("Practice speed").selectOption("1");
+    // The speed change re-arms the count-in at the new tempo.
+    await expect(overlay).toBeVisible();
+    await expect(overlay.locator(".count-in-number")).toHaveText("4");
+    await page.waitForTimeout(900);
+    const stillCounting = parseTransportSeconds(await page.locator(".transport-time").innerText());
+    expect(stillCounting).toBeLessThan(0.05);
+    await expect(overlay).toBeVisible();
+
+    await expect(overlay).toHaveCount(0, { timeout: 4_000 });
+    await expect
+      .poll(
+        async () => parseTransportSeconds(await page.locator(".transport-time").innerText()),
+        { timeout: 3_000 },
+      )
+      .toBeGreaterThan(0.2);
+    expect(errors).toEqual([]);
+  });
+
   test("count-in can be turned off and offers no lead-in overlay", async ({ page }) => {
     const errors = collectPageErrors(page);
     await page.goto("/play?groove=pocket-backbeat");
@@ -215,7 +245,7 @@ test.describe("VeloKit beginner path", () => {
       w.velokitDesktop = {
         isDesktop: true,
         platform: "win32",
-        versions: { app: "1.2.0", electron: "45.8.2", chrome: "140" },
+        versions: { app: "1.3.0", electron: "45.8.2", chrome: "140" },
         importYouTube: async (url: string) => {
           w.__pastedImports.push(url);
           return { ok: false, error: "Simulated import stop" };

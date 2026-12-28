@@ -5,7 +5,7 @@ import {
   countBars,
 } from "@velokit/chart-schema";
 
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.3.0";
 const REPO_URL = "https://github.com/Parrot-tries/velokit";
 const RELEASES_URL = `${REPO_URL}/releases`;
 const DOCS_URL = `${REPO_URL}/tree/main/docs`;
@@ -483,9 +483,11 @@ export default function LandingPage() {
             <span className="eyebrow">Starter grooves</span>
             <h2 id="grooves-title">Four grooves, every pad in the kit</h2>
             <p>
-              Written for VeloKit under CC0-1.0 and synthesized in real time by the built-in drum
-              engine, so they work offline the moment the page loads. Jump straight in or open one
-              in the studio to remix it.
+              Written for VeloKit under CC0-1.0 and played by the built-in acoustic drum engine:
+              each pad is modelled in real time from a tuned head, stick attack, shell or wire
+              noise, cymbal wash and one shared room. No sample packs to download, so they work
+              offline the moment the page loads. Jump straight in or open one in the studio to
+              remix it.
             </p>
           </div>
           <div className="groove-grid">

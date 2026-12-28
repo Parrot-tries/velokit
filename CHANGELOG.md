@@ -4,6 +4,48 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] — 2026-12-28
+
+An acoustic-modelled drum engine so every pad sounds like a real kit instead of a basic synth tone,
+plus two playback fixes found while testing the kit.
+
+### Acoustic-modelled drum kit
+
+- Rewrote `DrumSynth` around layered physical models instead of one oscillator/noise recipe per pad.
+  Every voice now combines a tuned membrane with soft saturation, a velocity-aware stick or beater
+  transient, and an instrument-specific noise or metallic body, then feeds stereo placement and one
+  shared synthesised room impulse per destination.
+- **Kick:** 152 → 52 Hz head sweep, second-mode punch, felt beater click and shell knock for small
+  speakers. **Snare:** tuned head and shell modes plus wire sizzle, lower buzz and stick crack.
+  **Toms:** realistic small pitch bend instead of an 80% sweep, four inharmonic head modes, longer
+  natural decays and stick attack that scales with velocity.
+- **Cymbals:** hats use a denser, lower-cutoff metal cluster with a stick "chick"; open hats sustain
+  longer and still choke on the next closed hat. Crash and ride carry inharmonic low/mid body
+  partials, brighter shimmer partials, a gong bloom and slower tails (crash about 2.2 s to −40 dB,
+  ride about 1.8 s) with a ride ping and bell.
+- Per-hit pitch and noise-offset humanisation keeps repeated strokes from sounding stepped, while
+  guide hits and metronome clicks keep their existing API and timing.
+- Added a master-bus `DynamicsCompressor` limiter (threshold −8 dB, knee 4, ratio 12, 1 ms attack)
+  after a 0.8 master gain, wired ahead of the clock worklet with the same fallback routing when the
+  worklet is unavailable. Stacked kit hits stay under full scale and individual kick/snare/tom/crash
+  levels stay balanced.
+- New `apps/web/src/__tests__/DrumSynth.test.ts` (9 tests) locks layered voices, distinct pad
+  voicings, saturation and stereo placement, tail lengths, open-hat choke and replacement, shared
+  per-context buffers/room, invalid-trigger handling and metronome click pitch.
+
+### Fixes
+
+- Changing practice speed or toggling Easy mode during the count-in now restarts the count-in at the
+  new tempo instead of cancelling it and jumping into the song.
+- Loading a local audio file onto a starter synth groove switches that chart to recorded mode, so
+  built-in guide hits default off instead of layering over the recording.
+- Landing, Start here and Play copy now describe the acoustic-modelled kit and built-in guide hits.
+
+### Verification
+
+- 44 web unit tests (9 new), 21 chart-schema tests, 7 desktop tests, 20 Rust tests and 16 Playwright
+  checks (1 new: speed change during count-in); typecheck, clippy and production builds pass.
+
 ## [1.2.0] — 2026-12-27
 
 A beginner-first path through the app, a count-in before playback, and a cleaner auto-chart
