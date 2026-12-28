@@ -17,6 +17,7 @@ import {
   type VeloKitChart,
 } from "@velokit/chart-schema";
 import type { TimingGrade } from "@/engine/HitDetector";
+import { formatPartTime } from "@/lib/songParts";
 
 export interface HighwayHandle {
   /** Triggers lane flash, shockwave, floating delta or miss marker. */
@@ -269,7 +270,11 @@ export const HighwayCanvas = forwardRef(function HighwayCanvas(
           ctx.fillStyle = "rgba(255, 214, 155, 0.66)";
           ctx.textAlign = "right";
           ctx.textBaseline = "bottom";
-          ctx.fillText(`BAR ${beat.barNumber} · ${Math.round(beat.bpm)} BPM`, width - 10, y - 4);
+          ctx.fillText(
+            `BAR ${beat.barNumber} · ${formatPartTime(beat.timeSec)} · ${Math.round(beat.bpm)} BPM`,
+            width - 10,
+            y - 4,
+          );
         } else {
           ctx.strokeStyle = "rgba(148, 163, 184, 0.11)";
           ctx.lineWidth = 1;

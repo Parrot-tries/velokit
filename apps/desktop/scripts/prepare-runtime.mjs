@@ -74,6 +74,7 @@ if (existsSync(publicSource)) {
 
 const hasWasm = existsSync(path.join(publicTarget, "wasm", "velokit_dsp.js"));
 const hasWorklet = existsSync(path.join(publicTarget, "worklets", "clock-engine.worklet.js"));
+const hasDrums = existsSync(path.join(publicTarget, "drums", "acoustic", "kick_hard_1.mp3"));
 
 function directorySize(dir) {
   let total = 0;
@@ -91,5 +92,7 @@ console.log(
     (1024 * 1024)
   ).toFixed(1)} MB); vendor=${existsSync(vendorDir) ? "yes" : "NO"}; worklet=${
     hasWorklet ? "yes" : "NO"
-  }; wasm=${hasWasm ? "yes (TS fallback still available)" : "no (TS fallback)"}`,
+  }; drums=${hasDrums ? "yes (recorded acoustic kit)" : "NO (synth fallback)"}; wasm=${
+    hasWasm ? "yes (TS fallback still available)" : "no (TS fallback)"
+  }`,
 );

@@ -2,15 +2,16 @@
 
 An open-source drum-learning rhythm game and practice studio that runs entirely in the browser.
 
-VeloKit pairs a falling-note canvas highway with a playable ten-piece SVG drum kit, an
-acoustic-modelled synthesis engine (no sample packs), a sample-accurate AudioWorklet clock, Web MIDI
-Learn, a guided latency calibration wizard and a waveform chart editor.
+VeloKit pairs a canvas highway (Strum view by default, plus the classic ten-lane view) with a
+playable ten-piece SVG drum kit, a bundled recorded acoustic drum kit, a sample-accurate AudioWorklet
+clock, Web MIDI Learn, a guided latency calibration wizard and a waveform chart editor.
 It runs in a browser tab and ships as a Windows desktop app. No accounts, no uploads: bring local
 audio files, Standard MIDI files or `.velokit.json` charts, start immediately with four bundled CC0
-grooves synthesized in real time, or paste a YouTube link in the desktop app to fetch its audio on
-your machine, cache it and run the auto-chart worker.
+grooves, or paste a YouTube link in the desktop app to fetch its audio on your machine, cache it and
+run the auto-chart worker. A timestamped Song map breaks every chart into parts with per-drum step
+grids so you can see exactly what plays when.
 
-- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.3.0)
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.4.0)
 - **Windows installer:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe>
 - **Portable exe:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Portable.exe>
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
@@ -38,10 +39,14 @@ flags) and bundles `yt-dlp.exe` for YouTube audio import.
    IndexedDB for Play and runs the auto-chart worker, placing the detected hits on the timeline and
    saving the chart. Review the hits, fix pad labels, then press **Open in Play**. Pasting the same
    link again reopens the saved chart and cached audio without downloading anything.
-6. In Play, a fresh start plays a four-beat count-in before the first note and audio. Easy mode
+6. In Play, a fresh start plays a four-beat count-in before the first note and audio. Strum view
+   (the default) puts every hit on one wide, timestamped lane: press Space or tap the lane when a
+   block reaches the strum line and every drum named in that block plays. The Song map below the
+   kit lists each part with timestamps and a drum-by-drum grid, and loops any part on one click.
+   Easy mode
    slows to 0.65× and enables the metronome; guide hits start **off** for recorded songs, so VeloKit
    never adds drums to a track that has none (starter grooves still use guide hits). Switch guide
-   hits on under **Sound** only if you want a synth demo of the chart. The **Count-in** chip under
+   hits on under **Sound** only if you want a demo of the chart. The **Count-in** chip under
    Sound turns the lead-in off.
 7. Internet access is needed only for the YouTube import itself. Playback uses the pre-decoded
    AudioBuffer, so no network latency is in the hit path.
@@ -79,7 +84,16 @@ traced server contains real files instead of pnpm junctions and can be copied in
 - **Beginner-first.** The app opens on `/start`: three plain-language steps, a one-click Easy mode
   preset, a ten-pad key map and a glossary of every label. Easy mode slows to 0.65× with the
   metronome on; a four-beat count-in plays before a fresh start, and guide hits stay off for recorded
-  songs so no synthetic drums are layered over a drumless track.
+  songs so no guide drums are layered over a drumless track.
+- **Strum view and Song map.** Every hit sits on one wide lane with `m:ss` timestamps and bar
+  numbers; simultaneous drums merge into one named block (`KICK + CLOSED HI-HAT`). One key (Space)
+  or a tap plays the whole block as its drums fire together. Below the kit, the Song map lists each
+  part with start/end timestamps, hit counts, a per-drum 16th-note grid and a button to loop that
+  part. The ten-lane **Highway view** is one click away.
+- **Real recorded drums, bundled offline.** The kit is a recorded acoustic set by Re: TUNES
+  (CC BY 4.0): soft/hard velocity layers, round-robin alternates and 21 stereo samples (624 KB,
+  192 kbps MP3) shipped inside the app under `apps/web/public/drums/acoustic/`. The synthesized
+  `DrumSynth` voices remain only as a fallback while the samples decode.
 - **One room for play and study.** The falling-note highway, spatial drum kit, A-B loop, speed control
   (`0.50×`–`1.25×`), chart offset, count-in, metronome and hit guide are all on one screen.
 - **Honest timing.** Judging runs on the AudioContext timeline through a dedicated clock worklet.
@@ -157,7 +171,7 @@ telemetry fallback.
 | --- | --- |
 | `/` | Landing page: flat print-sheet hero and highway figure, Windows download + install guide, quick start, CC0 grooves, architecture highlights, repository sheet with layout, commands and links |
 | `/start` | Beginner guide (desktop default): three steps, Start easy preset, key map, YouTube import card, glossary |
-| `/play` | Practice studio: highway, SVG kit, transport, count-in, Easy mode, A-B loop, speed, offsets, telemetry, modals, shareable URL state, cached local audio preload; guide hits off by default for recorded audio |
+| `/play` | Practice studio: Strum view (single timestamped lane, Space/tap chord blocks) or ten-lane highway, SVG kit, Song map with per-part loop, recorded acoustic kit status/credit, transport, count-in, Easy mode, A-B loop, speed, offsets, telemetry, modals, shareable URL state, cached local audio preload; guide hits off by default for recorded audio |
 | `/studio` | Chart studio: local audio decode + waveform peaks, desktop YouTube import + Paste & chart, timeline editor, details form, experimental auto-chart worker with percussion gate and phase-aligned snapping, saved chart library |
 | `/calibrate` | Standalone calibration wizard page (same component as the in-play modal) |
 
@@ -167,6 +181,8 @@ Shareable practice state lives in the URL:
 /play?groove=ghost-note-funk&speed=0.75&loop=1&a=1.50&b=4.00&pad=snare
 /play?custom=custom-mh3k2a1x
 /play?easy=1&groove=pocket-backbeat
+/play?groove=pocket-backbeat&view=highway
+/play?groove=pocket-backbeat&view=strum
 ```
 
 ## Keyboard defaults
@@ -235,8 +251,13 @@ AudioWorklet, Canvas and Web Animations fall back gracefully where features are 
 
 - Code: MIT (see [LICENSE](LICENSE)).
 - Starter grooves (`pocket-backbeat`, `ghost-note-funk`, `linear-fill-study`, `half-time-shuffle`):
-  CC0-1.0, authored for VeloKit. All drum, cymbal and metronome sounds are modelled and synthesized at
-  runtime by the built-in `DrumSynth` kit; there are no recorded sample files to license or download.
+  CC0-1.0, authored for VeloKit.
+- Recorded acoustic drum kit (`apps/web/public/drums/acoustic/`, see `CREDITS.txt` there): Acoustic
+  kit by Re: TUNES for fingerdrum.io, edited from DRSKit by DrumGizmo & Jes Eiler (DRSDrums,
+  CC BY 4.0), Virtuosity Drums by Versilian Studios & Karoryfer Samples (CC0 1.0) and VCSL by
+  Versilian Studios (CC0 1.0). The sound files were converted from 16-bit 48 kHz stereo WAV to
+  192 kbps MP3 for VeloKit; the Re: TUNES credit and CC BY 4.0 attribution are shown in Play.
+  Metronome clicks and the fallback `DrumSynth` kit are generated at runtime.
 - `yt-dlp` is fetched from its official GitHub releases into `apps/desktop/bin` for packaging and is
   distributed under the Unlicense; it is not stored in this repository.
 - Local audio you load stays on your machine: in memory for `audio.url` charts fetched with CORS, and

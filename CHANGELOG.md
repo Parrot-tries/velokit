@@ -4,6 +4,68 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-28
+
+A real recorded drum kit, a single-lane Strum view designed to be far easier to play, and a
+timestamped Song map that breaks every song down part by part and drum by drum.
+
+### Recorded acoustic drum kit
+
+- Replaced the synthesized hit path with a bundled recorded kit: 21 stereo hits (16-bit 48 kHz
+  sources converted to 192 kbps MP3, 624 KB total) under `apps/web/public/drums/acoustic/`.
+  Covers kick, snare, closed/open hi-hat, high/mid/floor toms, two crashes and ride with soft and
+  hard velocity layers and round-robin alternates where the kit provides them.
+- New `audio/DrumKitSamples.ts` defines the manifest, fetches and decodes the kit once per
+  `AudioContext`, and measures each sample's peak so playback normalises every hit to a consistent
+  target before velocity gain is applied.
+- `DrumSynth` now takes a decoded sample bank (`setSampleBank`): soft layers answer below 0.48
+  normalized velocity and hard layers above it, round robin advances per pad, tiny per-hit detune
+  keeps repeats from sounding stamped, stereo samples are panned from the drummer's seat, and the
+  recorded open hi-hat gets the same 22 ms choke when a closed hat or pedal hit lands. The
+  procedural acoustic model stays as the automatic fallback while the kit loads or if decoding
+  fails.
+- `AudioEngine` warms the kit as soon as the graph exists (`warmKit()`, safe while the context is
+  still suspended), awaits `whenKitReady()` before the first count-in is scheduled, and exposes
+  `isKitReady()`. The Play page shows the kit state and the CC BY 4.0 credit for the Re: TUNES
+  acoustic kit (edited from DRSKit by DrumGizmo & Jes Eiler, Virtuosity Drums and VCSL).
+
+### Strum view and timestamps
+
+- Strum view is now the default Play highway (`components/StrumCanvas.tsx`): one wide lane where
+  simultaneous notes merge into a single chord block, each block names the drums inside it
+  (`KICK + CLOSED HI-HAT`) and shows its key hint, and the left ruler labels every beat with
+  `m:ss` plus bar numbers.
+- Press **Space** or tap/click the lane to strum the nearest chord block within ±120 ms: every drum
+  in the block fires through the normal pad path, so the recorded kit sounds and the detector
+  scores each note. Individual pad keys still work one by one, and the old ten-lane highway is one
+  click away under **Highway view**.
+- Both canvases show `m:ss` timestamps on bar lines, and the transport/Share link keeps the
+  selected view (`view=highway`) alongside groove, speed, loop and pad focus.
+
+### Song map: each part with detailed drums
+
+- New `lib/songParts.ts` splits any chart into bar-aligned, timestamped parts (four bars for
+  short grooves, up to about twelve parts for long songs) and generates per-drum rows with hit
+  counts and a step grid per bar (`x` hit, `X` accent, `.` rest) plus roles such as Opening
+  groove, Main groove, Variation, Tom fill and Ending.
+- New `components/SongPartsPanel.tsx` renders the Song map under the kit: every part card shows
+  its start/end timestamp, bar range, role, total hits, a colour-coded row per drum and a
+  **Loop this part** button that sets the A-B loop to the part, seeks to its timestamp and starts
+  playback. The active part highlights as the song plays.
+- `/start` and the landing page explain Strum view, the recorded kit and the Song map; the
+  glossary's Kit sounds entry now carries the kit credit.
+
+### Tests and versions
+
+- Web unit tests grew from 44 to 55: `DrumSynth.test.ts` adds sample-bank tests (velocity layers,
+  round robin, gain scaling, fallback for pads without samples, recorded open-hat choke) and
+  `songParts.test.ts` covers timestamp formatting, strum grouping/snap finding, part splitting,
+  per-drum grids, boundary notes and tom-fill roles.
+- Playwright grew from 16 to 18 with `e2e/strum.spec.ts`: recorded kit status + credit, Song map
+  timestamps and grids, Space strumming that scores hits, part looping, and Highway view URL
+  state.
+- Version 1.4.0 across root, web and desktop packages.
+
 ## [1.3.0] — 2026-12-28
 
 An acoustic-modelled drum engine so every pad sounds like a real kit instead of a basic synth tone,

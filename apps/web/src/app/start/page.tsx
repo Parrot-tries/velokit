@@ -21,8 +21,8 @@ const THREE_STEPS = [
   },
   {
     number: "2",
-    title: "Hit the key on each block",
-    body: "When a colored block reaches the amber line, press its key. Space is the kick, F is the snare and D is the closed hi-hat. Every lane shows its key, and you can also tap the drum kit on screen.",
+    title: "Strum each block",
+    body: "When a block reaches the amber strum line, press Space or tap the lane. Each block names the drums inside it (kick, snare, closed hi-hat...) and plays them all together. You can still press a single drum's own key, or tap the kit on screen.",
   },
   {
     number: "3",
@@ -62,7 +62,11 @@ const GLOSSARY = [
   },
   {
     term: "Kit sounds",
-    meaning: "Every pad is modelled on a real acoustic drum: tuned head, stick attack, shell or wire noise, cymbal wash, stereo placement and one shared room, synthesized live so nothing needs downloading.",
+    meaning: "VeloKit plays a recorded acoustic drum kit (Re: TUNES, CC BY 4.0): real kick, snare, hi-hat, toms, crash and ride hits with soft and hard velocity layers and round-robin alternates. The kit ships inside the app, so nothing needs downloading; a synth kit stands in only while the samples load.",
+  },
+  {
+    term: "Strum view and Song map",
+    meaning: "Strum view is the default single-lane highway: one block per chord, with timestamps on the left ruler. Under the kit, the Song map breaks the song into timestamped parts and shows every drum on a 16th-note grid so you can see exactly what plays when and loop one part at a time.",
   },
   {
     term: "Auto-chart",
@@ -85,8 +89,9 @@ export default function StartPage() {
         <span className="eyebrow">Start here</span>
         <h1 id="start-title">Play drums in three easy steps</h1>
         <p>
-          No drum kit, no music reading and no setup needed. Pick a groove, press one key and follow
-          the blocks down to the amber line. Everything below works with a normal keyboard.
+          No drum kit, no music reading and no setup needed. Pick a groove, press Space (or tap the
+          lane) on each block as it reaches the amber line, and real recorded drums play. Everything
+          below works with a normal keyboard.
         </p>
         <div className="start-actions">
           <Link href={EASY_HREF} className="btn btn-primary btn-lg" data-testid="start-easy">

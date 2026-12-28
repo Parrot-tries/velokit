@@ -80,6 +80,7 @@ class FakeNode {
 class FakeScheduledSource extends FakeNode {
   buffer: FakeAudioBuffer | null = null;
   onended: (() => void) | null = null;
+  readonly playbackRate = new FakeParam("playbackRate");
   readonly starts: Array<{ when: number; offset?: number }> = [];
   readonly stops: number[] = [];
 
@@ -167,6 +168,10 @@ class FakeAudioBuffer {
     const data = this.channels[channel];
     if (!data) throw new Error(`Channel ${channel} is out of range`);
     return data;
+  }
+
+  get duration(): number {
+    return this.length / this.sampleRate;
   }
 }
 
@@ -473,5 +478,103 @@ describe("DrumSynth acoustic kit", () => {
     for (const source of safe.ctx.sources) {
       expect(source.starts[0]?.when).toBeCloseTo(7.0005, 6);
     }
+  });
+});
+
+describe("DrumSynth recorded sample bank", () => {
+  function sampleBuffer(frames = 4000): AudioBuffer {
+    const buffer = new FakeAudioBuffer(2, frames, 8000);
+    return buffer as unknown as AudioBuffer;
+  }
+
+  function bankSample(buffer: AudioBuffer, layer: "soft" | "hard", scale = 1) {
+    return { buffer, scale, layer };
+  }
+
+  it("plays the recorded sample with velocity layers and round robin instead of the synth", () => {
+    const kickSoftA = sampleBuffer();
+    const kickSoftB = sampleBuffer();
+    const kickHardA = sampleBuffer(6000);
+    const { ctx, synth } = makeSynth();
+    synth.setSampleBank({
+      pads: {
+        kick: {
+          soft: [bankSample(kickSoftA, "soft", 0.5), bankSample(kickSoftB, "soft", 0.5)],
+          hard: [bankSample(kickHardA, "hard", 0.8)],
+        },
+      },
+    });
+    expect(synth.hasSampleBank()).toBe(true);
+
+    synth.trigger("kick", 2, 0.24, asAudioNode(ctx.destination));
+    expect(ctx.sources).toHaveLength(1);
+    expect(ctx.sources[0]?.buffer).toBe(kickSoftA);
+    expect(ctx.oscillators).toHaveLength(0);
+    const firstGain = ctx.sources[0]?.outputs[0] as unknown as FakeGain;
+    const firstPeak = Math.max(
+      ...firstGain.gain.events.filter((event) => event.type === "linear").map((event) => event.value ?? 0),
+    );
+    // soft: velocity 0.24 / split 0.48 = 0.5, times sample scale 0.5 = 0.25
+    expect(firstPeak).toBeCloseTo(0.25, 4);
+    expect(reaches([ctx.sources[0] as unknown as FakeNode], ctx.destination)).toBe(true);
+
+    synth.trigger("kick", 2.5, 0.2, asAudioNode(ctx.destination));
+    expect(ctx.sources[1]?.buffer).toBe(kickSoftB);
+
+    synth.trigger("kick", 3, 0.9, asAudioNode(ctx.destination));
+    expect(ctx.sources[2]?.buffer).toBe(kickHardA);
+    const hardGain = ctx.sources[2]?.outputs[0] as unknown as FakeGain;
+    const hardPeak = Math.max(
+      ...hardGain.gain.events.filter((event) => event.type === "linear").map((event) => event.value ?? 0),
+    );
+    // hard: 0.55 + ((0.9 - 0.48) / 0.52) * 0.5 = 0.9538, times scale 0.8
+    expect(hardPeak).toBeCloseTo(0.9538 * 0.8, 3);
+    // The recorded sample is stereo and already room-miked; kick stays centred.
+    expect(ctx.panners).toHaveLength(0);
+  });
+
+  it("falls back to the synth for pads missing from the bank", () => {
+    const { ctx, synth } = makeSynth();
+    synth.setSampleBank({ pads: { kick: { soft: [], hard: [bankSample(sampleBuffer(), "hard")] } } });
+    synth.trigger("snare", 2, 0.9, asAudioNode(ctx.destination));
+    expect(ctx.oscillators.length).toBeGreaterThan(0);
+    // The procedural snare voice (head, shell, wire bus, buzz, stick) built all five sources.
+    expect(ctx.sources.length).toBe(5);
+    expect(ctx.filters.length).toBeGreaterThan(0);
+  });
+
+  it("chokes the recorded open hi-hat with a 22 ms fade when the closed hat arrives", () => {
+    const open = sampleBuffer(8000);
+    const closed = sampleBuffer();
+    const { ctx, synth } = makeSynth();
+    synth.setSampleBank({
+      pads: {
+        hihat_open: {
+          soft: [],
+          hard: [bankSample(open, "hard"), bankSample(sampleBuffer(8000), "hard")],
+        },
+        hihat_closed: {
+          soft: [],
+          hard: [bankSample(closed, "hard"), bankSample(sampleBuffer(), "hard")],
+        },
+      },
+    });
+
+    synth.trigger("hihat_open", 2, 0.8, asAudioNode(ctx.destination));
+    const openSource = ctx.sources[0];
+    expect(openSource?.buffer).toBe(open);
+    synth.trigger("hihat_closed", 3, 0.8, asAudioNode(ctx.destination));
+
+    expect(openSource?.stops).toContainEqual(3.03);
+    const openGain = openSource?.outputs[0] as unknown as FakeGain;
+    const fades = openGain.gain.events.filter(
+      (event) => event.type === "exponential" && Math.abs(event.time - 3.022) < 1e-6,
+    );
+    expect(fades).toHaveLength(1);
+    expect(fades[0]?.value).toBeCloseTo(0.0001, 6);
+
+    // The open-hat round robin cursor advanced, so the next open hit alternates.
+    synth.trigger("hihat_open", 4, 0.8, asAudioNode(ctx.destination));
+    expect(ctx.sources[ctx.sources.length - 1]?.buffer).not.toBe(open);
   });
 });

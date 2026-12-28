@@ -5,6 +5,7 @@ import {
   type VeloKitChart,
 } from "@velokit/chart-schema";
 import { DrumSynth } from "./DrumSynth";
+import { loadDrumSampleBank } from "./DrumKitSamples";
 import {
   CLOCK_WORKLET_MODULE_URL,
   CLOCK_WORKLET_NAME,
@@ -110,6 +111,8 @@ export class AudioEngine {
   private liveBus: GainNode | null = null;
   private scheduleBus: GainNode | null = null;
   private synth: DrumSynth | null = null;
+  private kitPromise: Promise<boolean> | null = null;
+  private kitReady = false;
 
   private workletNode: AudioWorkletNode | null = null;
   private workletActive = false;
@@ -281,46 +284,87 @@ export class AudioEngine {
     return this.guideEnabled;
   }
 
+  /** Builds the AudioContext, buses, master limiter and drum engine synchronously. */
+  private createGraph(): boolean {
+    if (this.ctx) return true;
+    const Ctor: typeof AudioContext | undefined =
+      typeof AudioContext !== "undefined"
+        ? AudioContext
+        : (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return false;
+    const ctx = new Ctor({ latencyHint: "interactive" });
+    this.ctx = ctx;
+    this.masterGain = ctx.createGain();
+    this.masterGain.gain.value = 0.8;
+    // Drum-bus limiting keeps stacked hits and guide layers under full scale
+    // without softening single-pad dynamics.
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -8;
+    limiter.knee.value = 4;
+    limiter.ratio.value = 12;
+    limiter.attack.value = 0.001;
+    limiter.release.value = 0.12;
+    this.masterGain.connect(limiter);
+    limiter.connect(ctx.destination);
+    this.limiter = limiter;
+    this.liveBus = ctx.createGain();
+    this.liveBus.gain.value = 1;
+    this.liveBus.connect(this.masterGain);
+    this.synth = new DrumSynth(ctx);
+    this.scheduleBus = this.createScheduleBus();
+    return true;
+  }
+
+  /** Decodes the recorded acoustic kit into the synth. Resolves false on any load error. */
+  private startKitLoad(): Promise<boolean> {
+    if (this.kitPromise) return this.kitPromise;
+    const ctx = this.ctx;
+    const synth = this.synth;
+    if (!ctx || !synth) return Promise.resolve(false);
+    this.kitPromise = loadDrumSampleBank(ctx)
+      .then((bank) => {
+        if (this.disposed || this.ctx !== ctx || this.synth !== synth) return false;
+        synth.setSampleBank(bank);
+        this.kitReady = true;
+        return true;
+      })
+      .catch(() => false);
+    return this.kitPromise;
+  }
+
+  /** Starts fetching + decoding the acoustic kit without needing a running AudioContext. */
+  async warmKit(): Promise<boolean> {
+    if (this.kitReady) return true;
+    if (!this.createGraph()) return false;
+    return this.startKitLoad();
+  }
+
+  async whenKitReady(): Promise<boolean> {
+    if (this.kitReady) return true;
+    if (!this.ctx || !this.synth) return false;
+    return this.startKitLoad();
+  }
+
+  isKitReady(): boolean {
+    return this.kitReady;
+  }
+
   /** Creates the AudioContext, buses, synth and worklet (with native-worklet fallback). */
   async ensureAudioReady(): Promise<boolean> {
     if (this.disposed) return false;
-    if (!this.ctx) {
-      const Ctor: typeof AudioContext | undefined =
-        typeof AudioContext !== "undefined"
-          ? AudioContext
-          : (globalThis as unknown as { webkitAudioContext?: typeof AudioContext })
-              .webkitAudioContext;
-      if (!Ctor) return false;
-      const ctx = new Ctor({ latencyHint: "interactive" });
-      this.ctx = ctx;
-      this.masterGain = ctx.createGain();
-      this.masterGain.gain.value = 0.8;
-      // Drum-bus limiting keeps stacked hits and guide layers under full scale
-      // without softening single-pad dynamics.
-      const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -8;
-      limiter.knee.value = 4;
-      limiter.ratio.value = 12;
-      limiter.attack.value = 0.001;
-      limiter.release.value = 0.12;
-      this.masterGain.connect(limiter);
-      limiter.connect(ctx.destination);
-      this.limiter = limiter;
-      this.liveBus = ctx.createGain();
-      this.liveBus.gain.value = 1;
-      this.liveBus.connect(this.masterGain);
-      this.synth = new DrumSynth(ctx);
-      this.scheduleBus = this.createScheduleBus();
-      await this.setupWorklet();
-    }
-    if (this.ctx.state === "suspended") {
+    if (!this.createGraph()) return false;
+    const ctx = this.ctx;
+    if (!ctx) return false;
+    void this.startKitLoad();
+    await this.setupWorklet();
+    if (ctx.state === "suspended") {
       try {
-        await this.ctx.resume();
+        await ctx.resume();
       } catch {
         return false;
       }
     }
-    return this.ctx.state === "running";
+    return ctx.state === "running";
   }
 
   private async setupWorklet(): Promise<void> {
@@ -453,6 +497,10 @@ export class AudioEngine {
     const ready = await this.ensureAudioReady();
     const ctx = this.ctx;
     if (!ready || !ctx || this.state === "playing") return;
+    // Give the recorded kit a moment to finish decoding so the very first count-in and
+    // guide hit already use the acoustic samples; on failure the synth fallback plays.
+    await this.whenKitReady();
+    if (this.disposed || this.ctx !== ctx || this.isPlaying()) return;
 
     let start = this.anchorSongTime;
     if (this.loop) {

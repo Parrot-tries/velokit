@@ -66,15 +66,39 @@ into the clock node. If AudioWorklet is unavailable or fails, or the processor e
 `routeMasterOutput` connects the limiter directly to `destination` and the app keeps working without
 worklet telemetry.
 
-`DrumSynth` is an offline, sample-free acoustic-model synthesis kit. Each of the ten pads layers a
-tuned membrane (pitch-dropping sine/triangle modes with soft saturation), a stick or beater transient,
-and an instrument-specific noise or metallic body, then pans the voice like a drummer's seat and
-sends it to one shared synthesised room impulse per destination. The kit generates three shared
-buffers per `AudioContext` (white noise, inharmonic metal cluster, room impulse) and reuses them.
-`trigger(pad, when, velocity, destination, gain)` schedules short-lived voices on the AudioContext
-clock; `triggerClick` schedules woodblock-style metronome accents; `chokeOpenHat` silences a ringing
-open hat with a 22 ms fade and is called when the closed hat arrives. Per-hit pitch and noise-offset
-humanisation keeps repeated strokes from sounding stepped.
+`DrumSynth` plays a **recorded acoustic drum kit** whenever a decoded sample bank is installed, and
+falls back to its procedural acoustic model otherwise. Recorded hits live in
+`apps/web/public/drums/acoustic/` (21 stereo MP3s, 192 kbps, 48 kHz, 624 KB total; see `CREDITS.txt`
+there for the Re: TUNES CC BY 4.0 attribution). `audio/DrumKitSamples.ts` holds
+`ACOUSTIC_KIT_MANIFEST`: per pad, soft and hard velocity layers plus round-robin alternates
+(`kick`, `snare`, `hihat_closed`, `hihat_open`, `tom_high/mid/floor`, `crash_left/right`, `ride`).
+`loadDrumSampleBank(ctx)` fetches and decodes every file once per `AudioContext` (promise cached in a
+`WeakMap`), measures each buffer's peak across channels and stores `scale = peakTarget / peak`.
+
+`AudioEngine.createGraph()` builds the context, master limiter and `DrumSynth` synchronously;
+`ensureAudioReady()` then starts `startKitLoad()` without blocking, installs the bank with
+`synth.setSampleBank(bank)` and sets `kitReady`. `warmKit()` may be called before any user gesture
+(it never calls `resume()`; `decodeAudioData` works on a suspended context) and shares the same
+in-flight promise. `play()` awaits `whenKitReady()` after `ensureAudioReady()`, so the first count-in
+and guide hit already use recorded samples; if decoding fails the synth fallback plays and
+`isKitReady()` stays false. The Play page reports this as recorded / synth fallback in `.kit-status`.
+
+Sample selection in `DrumSynth.trigger`: velocity below `SAMPLE_LAYER_SPLIT = 0.48` uses the soft
+layer when present, otherwise the hard layer. Each pad keeps a round-robin cursor; a small
+`playbackRate` detune (±0.4% soft, ±0.7% hard) keeps repeats from sounding stamped. Gain is
+`sample.scale × layerGain(velocity)` (soft: `velocity / 0.48`; hard:
+`0.55 + (velocity − 0.48) / 0.52 × 0.5`), with a 1.5 ms fade-in and a 12 ms fade-out at the sample
+tail. Recorded stereo hits keep their kit image through the same `PAD_PLACEMENT` stereo panner and
+a light 0.05 room send. `chokeOpenHat` fades both a synth open-hat voice and a recorded
+`hihat_open` voice to silence over 22 ms and stops the source 30 ms later; closed/open hat hits call
+it first.
+
+The fallback path is the acoustic-model synthesis kit: each of the ten pads layers a tuned membrane
+(pitch-dropping sine/triangle modes with soft saturation), a stick or beater transient, and an
+instrument-specific noise or metallic body, then pans the voice like a drummer's seat and sends it to
+one shared synthesised room impulse per destination. The synth generates three shared buffers per
+`AudioContext` (white noise, inharmonic metal cluster, room impulse) and reuses them.
+`triggerClick` schedules woodblock-style metronome accents from the procedural path in both modes.
 
 ### 3.2 Transport timing model
 
@@ -93,10 +117,11 @@ is carried by the anchor song position. `setChartOffsetSec` shifts chart time wh
 audio position; `setPlaybackRate` re-anchors at the current position (clamped `0.25..2.0`; the UI
 offers `0.5..1.25`).
 
-`play()` waits for `ensureAudioReady()`, picks a start position (loop-normalized or zero), starts with
-`START_LEAD_SEC = 0.06` lead, swaps in a fresh schedule bus, schedules the initial audio chunk and starts
-a 25 ms scheduler interval. `pause()` cancels transport audio and stores the position; `stop()` rewinds
-to zero; `seek()` re-anchors or moves the paused anchor. Re-anchors use `REANCHOR_LEAD_SEC = 0.035`.
+`play()` waits for `ensureAudioReady()` and `whenKitReady()`, picks a start position (loop-normalized
+or zero), starts with `START_LEAD_SEC = 0.06` lead, swaps in a fresh schedule bus, schedules the
+initial audio chunk and starts a 25 ms scheduler interval. `pause()` cancels transport audio and
+stores the position; `stop()` rewinds to zero; `seek()` re-anchors or moves the paused anchor.
+Re-anchors use `REANCHOR_LEAD_SEC = 0.035`.
 
 ### 3.3 Lookahead scheduling and event synthesis
 
@@ -214,9 +239,37 @@ refs; the render loop reads `getSongTime()` each frame, so re-rendering React ne
 Notes are sorted, so visible notes and gridlines are found by binary search. A 2.5 s base lookahead
 scales with practice speed (clamped 1.25–3.2 s). Hit/miss effects are pushed imperatively via
 `HighwayHandle.pulse(pad, grade, deltaMs)` and fade over 460 ms; pulses are bounded to 40. Reduced
-motion shortens pulses to static flashes without expanding rings or floating labels.
+motion shortens pulses to static flashes without expanding rings or floating labels. Downbeat labels
+include a `m:ss` timestamp (`BAR 4 · 0:10 · 92 BPM`).
 
-### 5.2 SVG kit (`DrumKitSvg.tsx`)
+### 5.2 Strum view (`StrumCanvas.tsx`)
+
+The default Play lane. `buildStrumGroups(notes)` in `lib/songParts.ts` merges notes within
+`STRUM_MERGE_SEC = 0.048` s into one chord block and records its lead pad and accent. Blocks fall on a
+single wide lane; each block lists its drums (`KICK + CLOSED HI-HAT`) and key hint, with a colour
+strip per drum and a brighter glow on the next block. A left ruler labels every beat with `m:ss` and
+every downbeat with `BAR n`; a `NEXT` chip counts down to the next block. `StrumCanvas` exposes the
+same `HighwayHandle` (`pulse`, `clearPulses`) as `HighwayCanvas`.
+
+Input: in Strum view, Space (instead of the kick key) and pointer-down on the canvas call
+`handleStrum`, which finds the nearest block within `STRUM_WINDOW_SEC = 0.12` s of the current song
+time (`findStrumGroup`) and fires every note in it through `handlePadPress` (sound + detector
+judging). Presses with no block in range are ignored rather than firing a stray drum. Individual pad
+keys keep working, and `Highway view` restores the ten-lane canvas.
+
+### 5.3 Song map (`lib/songParts.ts`, `SongPartsPanel.tsx`)
+
+`buildSongParts(chart)` groups bars into parts (4 bars up to 16 total bars, 8 bars up to 48, then
+about twelve parts for longer songs, capped at 64 bars per part). Notes within 1 µs of a bar boundary
+belong to the part that starts on that bar. Each part carries `startSec`, `endSec`, `startBar`,
+`endBar`, a role (`Opening groove`, `Main groove`, `Variation`, `Tom fill`, `Ending`) and one row per
+drum: hit count plus one `stepsPerBar`-step string per bar (`x` hit, `X` accent, `.` rest) at
+`stepsPerBar = timeSignature[0] × 4` (16th notes in 4/4). `SongPartsPanel` renders cards with
+timestamps, roles, drum rows with coloured cells and a **Loop this part** button; `handlePlayPart`
+sets the A-B loop to the part, seeks to its start and starts playback. The Play screen tracks the
+active part from the transport clock and highlights it.
+
+### 5.4 SVG kit (`DrumKitSvg.tsx`)
 
 A hand-built 720×500 SVG kit with gradients, filters and ten hit zones (kick, snare, closed and open
 hi-hat, three toms, two crashes, ride). Each pad is a focusable `role="button"` with pointer and
@@ -225,7 +278,7 @@ ellipse (`DrumKitHandle.pulse(pad, judgment, hand)`); the open hi-hat top cymbal
 opened. The sticking badge updates only when a hit occurs. Reduced motion skips animations while
 still updating the badge and visuals.
 
-### 5.3 Transport, HUD and telemetry
+### 5.5 Transport, HUD and telemetry
 
 `TransportBar` is a controlled component: play/pause (Enter), stop, speed, A-B loop controls, chart
 offset, metronome/guide toggles, file pickers, calibration/MIDI/telemetry/export buttons. The time
@@ -241,9 +294,13 @@ at 4 Hz only while the drawer is open.
 
 - `/play` resolves its chart from URL parameters (`groove` or `custom`), then storage's
   `activeChartId`, then the default starter groove. `speed`, `loop`, `a`, `b` and `pad` restore
-  practice speed, A-B loop state and the active pad-focus filter. Every change writes back through
-  `history.replaceState`, and "Copy share link" copies the current URL. A pad-focus filter uses
-  `filterChartByPad` to produce the practiced chart while keeping the full chart for export.
+  practice speed, A-B loop state and the active pad-focus filter. `view=highway` selects the ten-lane
+  highway (default is strum; `view=strum` forces it). The chosen view persists in
+  `localStorage["velokit.view-mode.v1"]`. Every change writes back through `history.replaceState`,
+  and "Copy share link" copies the current URL. A pad-focus filter uses `filterChartByPad` to produce
+  the practiced chart while keeping the full chart for export. Play also warms the recorded drum kit
+  on mount, reports its state with the CC BY credit in `.kit-status`, and renders the Song map below
+  the kit.
 - `/studio` hosts local audio decoding, the timeline editor, the experimental auto-chart worker and
   the saved-chart library. Starting from a starter groove creates a remix copy with a fresh id so the
   CC0 original stays untouched.
@@ -401,15 +458,23 @@ The crate forbids `unwrap()` on parsing paths, compiles clean under
 | --- | --- | --- |
 | Schema/timing | `packages/chart-schema/src/__tests__/schema.test.ts` | Zod validation, normalization, overlaps, beat/time conversions, grid snapping, starter grooves, serialization, filtering, note ids |
 | Judging | `apps/web/src/__tests__/HitDetector.test.ts` | Formula, window boundaries, stray presses, auto-miss, loop re-arm, summaries, bias |
-| Drum kit | `apps/web/src/__tests__/DrumSynth.test.ts` | Layered pad voices, distinct voicings, saturation and panning, tail lengths, open-hat choke/replacement, shared buffers, silent/invalid triggers, metronome click |
+| Drum kit | `apps/web/src/__tests__/DrumSynth.test.ts` | Recorded sample bank: velocity layers, round robin, gain scaling, fallback for pads without samples, recorded open-hat choke; procedural fallback: layered pad voices, distinct voicings, saturation and panning, tail lengths, shared buffers, silent/invalid triggers, metronome click |
+| Song parts | `apps/web/src/__tests__/songParts.test.ts` | `m:ss` formatting, strum grouping and snap lookup, bar-aligned part split, timestamped boundaries, per-drum step grids, note coverage across all starter grooves, tom-fill roles |
 | Storage | `apps/web/src/__tests__/Storage.test.ts` | Defaults, validation, v0 migration, calibration, settings, charts, history limits, backup round-trip |
 | Rust DSP | `crates/velokit-dsp/tests/dsp_tests.rs` | Schema serde round-trips, validation parity, MIDI parsing edge cases, onset detection on synthetic audio, quantization, WASM JSON envelopes |
-| Browser | `apps/web/e2e/*.spec.ts` | Landing, play URL state, keyboard trigger, telemetry drawer, studio timeline + save, calibration wizard save, live playback + worklet telemetry + A-B loop wrap, local WAV decode + worker fallback + apply hits |
+| Browser | `apps/web/e2e/*.spec.ts` | Landing, play URL state, keyboard trigger, telemetry drawer, studio timeline + save, calibration wizard save, live playback + worklet telemetry + A-B loop wrap, local WAV decode + worker fallback + apply hits, strum view + recorded kit status/credit, Song map parts/grids, Space strum scoring, part looping + `view=highway` state |
 
 ## 15. Known limits and residual risks
 
 - Audio requires a user gesture to unlock; browsers differ in how strictly they enforce this after a
-  fresh AudioContext.
+  fresh AudioContext. `warmKit()` deliberately creates the context and decodes samples without
+  calling `resume()`; the first Play resumes it.
+- The recorded kit is 21 MP3s fetched at start-up (about 624 KB from the local server). Hits played
+  before decoding finishes use the procedural fallback; the Play screen switches to recorded samples
+  as soon as `setSampleBank` runs. A decode failure leaves the fallback active and labels it in
+  `.kit-status`.
+- The kit ships no dynamic-microphone multi-mic channels; each MP3 is the kit's stereo mix. Velocity
+  response uses two layers and round robin rather than continuous sampling.
 - Web MIDI is not exposed by Firefox and depends on version/permission in Safari.
 - `SharedArrayBuffer` telemetry requires COOP/COEP (`VELOKIT_ENABLE_SAB=1`); the default deployment
   runs on the MessagePort fallback.

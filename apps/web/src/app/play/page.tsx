@@ -16,6 +16,17 @@ import {
   type VeloKitChart,
 } from "@velokit/chart-schema";
 import { AudioEngine, type EngineEvent, type TransportState } from "@/audio/AudioEngine";
+import { ACOUSTIC_KIT_CREDIT } from "@/audio/DrumKitSamples";
+import { StrumCanvas } from "@/components/StrumCanvas";
+import { SongPartsPanel } from "@/components/SongPartsPanel";
+import {
+  buildSongParts,
+  buildStrumGroups,
+  findStrumGroup,
+  formatPartTime,
+  type SongPart,
+  type StrumGroup,
+} from "@/lib/songParts";
 import {
   HitDetector,
   createEmptySummary,
@@ -56,7 +67,10 @@ const MAX_MIDI_BYTES = 5 * 1024 * 1024;
 const DEFAULT_GROOVE_ID = "pocket-backbeat";
 const EASY_SPEED = 0.65;
 const COUNT_IN_KEY = "velokit.count-in.v1";
+const VIEW_MODE_KEY = "velokit.view-mode.v1";
 const SPEED_OPTIONS: readonly number[] = PRACTICE_SPEEDS;
+type PlayViewMode = "strum" | "highway";
+type KitStatus = "loading" | "recorded" | "synth";
 const PAD_ORDER: readonly DrumPadId[] = DRUM_PAD_IDS;
 
 function parseFiniteNumber(raw: string | null): number | null {
@@ -107,6 +121,7 @@ function PlayStudio() {
   const queryEasy = searchParams.get("easy") === "1";
   const querySpeedRaw = parseFiniteNumber(searchParams.get("speed"));
   const queryPad = searchParams.get("pad");
+  const queryView = searchParams.get("view");
   const queryLoop = searchParams.get("loop") === "1";
   const queryLoopA = parseFiniteNumber(searchParams.get("a"));
   const queryLoopB = parseFiniteNumber(searchParams.get("b"));
@@ -161,6 +176,12 @@ function PlayStudio() {
   // Recorded/imported songs start with synthetic guide hits off so VeloKit never
   // layers drums over a track that has none. Starter grooves keep the stored setting.
   const [audioGuide, setAudioGuide] = useState(false);
+  // Strum view is the default: one lane, timestamped blocks, one key/tap per chord.
+  const [viewMode, setViewMode] = useState<PlayViewMode>(
+    queryView === "highway" ? "highway" : "strum",
+  );
+  const [kitStatus, setKitStatus] = useState<KitStatus>("loading");
+  const [activePartIndex, setActivePartIndex] = useState(0);
 
   const engineRef = useRef<AudioEngine | null>(null);
   const detectorRef = useRef<HitDetector | null>(null);
@@ -176,8 +197,16 @@ function PlayStudio() {
   const effectiveGuide = chartHasRecordedAudio ? audioGuide : settings.guide;
   const easyMode =
     speed === EASY_SPEED && settings.metronome && (chartHasRecordedAudio || settings.guide);
+  const songParts = useMemo(() => buildSongParts(practiceChart), [practiceChart]);
+  const strumGroups = useMemo(() => buildStrumGroups(practiceChart.notes), [practiceChart]);
   const practiceChartRef = useRef(practiceChart);
   practiceChartRef.current = practiceChart;
+  const songPartsRef = useRef(songParts);
+  songPartsRef.current = songParts;
+  const strumGroupsRef = useRef(strumGroups);
+  strumGroupsRef.current = strumGroups;
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const overlayOpenRef = useRef(calibrationOpen || midiLearnOpen);
@@ -208,6 +237,7 @@ function PlayStudio() {
   const handlePadPressRef = useRef<
     (pad: DrumPadId, velocity: number, perfMs: number) => void
   >(() => undefined);
+  const handleStrumRef = useRef<(perfMs: number) => void>(() => undefined);
   const togglePlayRef = useRef<() => void>(() => undefined);
   const finalizeSessionRef = useRef<() => void>(() => undefined);
 
@@ -333,6 +363,27 @@ function PlayStudio() {
   );
   handlePadPressRef.current = handlePadPress;
 
+  /**
+   * Strum input: finds the chord block nearest the strum time and fires every drum in it
+   * through the normal pad path, so the recorded kit sounds and the detector scores each
+   * note. Outside the snap window the press is ignored (no stray drum noise).
+   */
+  const handleStrum = useCallback((performanceTimeMs: number) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const pressTime = safeEventTimestamp(performanceTimeMs);
+    const songTime = engine.performanceTimeToSongTime(pressTime);
+    const groups = strumGroupsRef.current;
+    const index = findStrumGroup(groups, songTime);
+    if (index < 0) return;
+    const group: StrumGroup | undefined = groups[index];
+    if (!group) return;
+    for (const note of group.notes) {
+      handlePadPressRef.current(note.pad, Math.max(0.45, note.velocity), pressTime);
+    }
+  }, []);
+  handleStrumRef.current = handleStrum;
+
   const handlePlayPause = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -381,6 +432,15 @@ function PlayStudio() {
     const unsubscribeDetector = detector.subscribe((event, nextSummary) =>
       detectorEventRef.current(event, nextSummary),
     );
+    // Warm the recorded drum kit in the background so the first Play already uses it.
+    void engine
+      .warmKit()
+      .then((ready) => {
+        if (engineRef.current === engine) setKitStatus(ready ? "recorded" : "synth");
+      })
+      .catch(() => {
+        if (engineRef.current === engine) setKitStatus("synth");
+      });
     return () => {
       unsubscribeDetector();
       unsubscribeEngine();
@@ -402,6 +462,12 @@ function PlayStudio() {
     }
     try {
       setCountInEnabled(window.localStorage.getItem(COUNT_IN_KEY) !== "0");
+      const storedView = window.localStorage.getItem(VIEW_MODE_KEY);
+      if (queryView === "highway" || queryView === "strum") {
+        setViewMode(queryView);
+      } else if (storedView === "highway" || storedView === "strum") {
+        setViewMode(storedView);
+      }
     } catch {
       // Storage can throw in private mode; keep the default count-in on.
     }
@@ -612,6 +678,12 @@ function PlayStudio() {
         togglePlayRef.current();
         return;
       }
+      if (event.code === "Space" && viewModeRef.current === "strum") {
+        event.preventDefault();
+        if (event.repeat) return;
+        handleStrumRef.current(event.timeStamp);
+        return;
+      }
       const pad = codeToPad(event.code);
       if (!pad) return;
       event.preventDefault();
@@ -650,6 +722,7 @@ function PlayStudio() {
   // Transport time readout + automatic miss sweep, kept out of React state.
   useEffect(() => {
     let frameId = 0;
+    const activePartRef = { current: 0 };
     const tick = (): void => {
       frameId = window.requestAnimationFrame(tick);
       const engine = engineRef.current;
@@ -663,6 +736,19 @@ function PlayStudio() {
         display.textContent = `${formatTransportTime(songTime)} / ${formatTransportTime(
           engine.getSongDuration(),
         )}`;
+      }
+      const parts = songPartsRef.current;
+      let partIndex = activePartRef.current;
+      for (let index = 0; index < parts.length; index += 1) {
+        const part = parts[index];
+        if (part && songTime >= part.startSec && songTime < part.endSec) {
+          partIndex = index;
+          break;
+        }
+      }
+      if (partIndex !== activePartRef.current) {
+        activePartRef.current = partIndex;
+        setActivePartIndex(partIndex);
       }
     };
     frameId = window.requestAnimationFrame(tick);
@@ -680,10 +766,11 @@ function PlayStudio() {
     if (loopStartSec !== null) params.set("a", loopStartSec.toFixed(2));
     if (loopEndSec !== null) params.set("b", loopEndSec.toFixed(2));
     if (activePadFilter) params.set("pad", activePadFilter);
+    if (viewMode === "highway") params.set("view", "highway");
     const query = params.toString();
     const next = `${window.location.pathname}${query ? `?${query}` : ""}`;
     window.history.replaceState(null, "", next);
-  }, [hydrated, chartSource, baseChart.id, speed, loopEnabled, loopStartSec, loopEndSec, activePadFilter]);
+  }, [hydrated, chartSource, baseChart.id, speed, loopEnabled, loopStartSec, loopEndSec, activePadFilter, viewMode]);
 
   useEffect(
     () => () => {
@@ -752,7 +839,7 @@ function PlayStudio() {
       setSettings({ ...settings, metronome: true });
       setNotice({
         tone: "info",
-        text: "Easy mode on — 0.65× speed and metronome. Guide hits stay off for recorded audio; turn them on under Sound if you want a synth demo.",
+        text: "Easy mode on — 0.65× speed and metronome. Guide hits stay off for recorded audio so VeloKit never adds drums to a drumless track; turn them on under Sound if you want a demo.",
       });
     } else {
       storage.updateSettings({ guide: true, metronome: true });
@@ -993,6 +1080,7 @@ function PlayStudio() {
     if (loopStartSec !== null) params.set("a", loopStartSec.toFixed(2));
     if (loopEndSec !== null) params.set("b", loopEndSec.toFixed(2));
     if (activePadFilter) params.set("pad", activePadFilter);
+    if (viewMode === "highway") params.set("view", "highway");
     const query = params.toString();
     const url = `${window.location.origin}${window.location.pathname}${query ? `?${query}` : ""}`;
     const markCopied = (): void => {
@@ -1010,7 +1098,54 @@ function PlayStudio() {
     } else {
       setNotice({ tone: "info", text: `Copy this link to share your practice state: ${url}` });
     }
-  }, [chartSource, baseChart.id, speed, loopEnabled, loopStartSec, loopEndSec, activePadFilter]);
+  }, [chartSource, baseChart.id, speed, loopEnabled, loopStartSec, loopEndSec, activePadFilter, viewMode]);
+
+  const handleViewMode = useCallback((mode: PlayViewMode) => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem(VIEW_MODE_KEY, mode);
+    } catch {
+      // View preference only; private mode keeps the in-memory choice.
+    }
+    highwayRef.current?.clearPulses();
+  }, []);
+
+  const handlePlayPart = useCallback((part: SongPart) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const duration = engine.getSongDuration();
+    const startSec = Math.max(0, Math.min(duration - 0.1, part.startSec));
+    const endSec = Math.min(duration, Math.max(startSec + 0.05, part.endSec));
+    setLoopStartSec(Math.round(startSec * 100) / 100);
+    setLoopEndSec(Math.round(endSec * 100) / 100);
+    setLoopEnabled(true);
+    engine.setLoop({ startSec, endSec });
+    engine.seek(startSec);
+    highwayRef.current?.clearPulses();
+    detectorRef.current?.resetAt(startSec);
+    setSummary(detectorRef.current?.getSummary() ?? createEmptySummary(0));
+    setNotice({
+      tone: "info",
+      text: `Looping ${part.label} (bars ${part.startBar}–${part.endBar}, ${formatPartTime(
+        startSec,
+      )}–${formatPartTime(endSec)}).`,
+    });
+    if (!engine.isPlaying()) {
+      void engine
+        .play()
+        .then(() => {
+          if (!engine.isPlaying()) {
+            setNotice({
+              tone: "error",
+              text: "Audio could not start. Allow this tab to play sound, then press Play again.",
+            });
+          }
+        })
+        .catch((error: unknown) => {
+          setNotice({ tone: "error", text: `Playback failed: ${errorMessage(error)}` });
+        });
+    }
+  }, []);
 
   const handleKitTrigger = useCallback((pad: DrumPadId, velocity?: number) => {
     handlePadPressRef.current(pad, velocity ?? 0.85, performance.now());
@@ -1055,10 +1190,10 @@ function PlayStudio() {
           <span className="eyebrow">Practice studio</span>
           <h1>{baseChart.title}</h1>
           <p>
-            Press a lane&apos;s key when its block crosses the amber line — each lane shows which key
-            to use, and you can also tap the drum kit on screen. Press Enter to start or pause. New
-            here? Turn on Easy mode for a slower speed with the metronome, and guide hits on starter
-            grooves.
+            Strum view puts every hit on one wide lane: press Space (or tap the lane) as each block
+            reaches the amber line and all drums in the block play together. Press Enter to start or
+            pause. New here? Turn on Easy mode for a slower speed with the metronome, and every part
+            of the song is broken down with timestamps below the kit.
           </p>
         </div>
         <div className="button-row">
@@ -1093,8 +1228,18 @@ function PlayStudio() {
               2
             </span>
             <span>
-              <strong>Hit the key on each block</strong> as it crosses the amber line. Space = kick,
-              F = snare, D = closed hi-hat.
+              {viewMode === "strum" ? (
+                <>
+                  <strong>Strum each block.</strong> Press Space or tap the lane as a block crosses
+                  the amber strum line — it names every drum inside and plays them together. Pad
+                  keys still work one by one.
+                </>
+              ) : (
+                <>
+                  <strong>Hit the key on each block</strong> as it crosses the amber line. Space =
+                  kick, F = snare, D = closed hi-hat.
+                </>
+              )}
             </span>
           </li>
           <li>
@@ -1102,19 +1247,39 @@ function PlayStudio() {
               3
             </span>
             <span>
-              <strong>Start slow.</strong> Easy mode sets 0.65× speed and the metronome; starter
-              grooves also turn guide hits on.
+              <strong>Start slow.</strong> Easy mode sets 0.65× speed and the metronome; the Song
+              map below the kit lists every part with timestamps so you can loop just one part.
             </span>
           </li>
         </ol>
-        <button
-          type="button"
-          className={`btn beginner-toggle${easyMode ? " btn-primary" : " btn-chip"}`}
-          aria-pressed={easyMode}
-          onClick={handleToggleEasy}
-        >
-          {easyMode ? "Easy mode: On" : "Easy mode: Off"}
-        </button>
+        <div className="beginner-actions">
+          <div className="view-switch" role="group" aria-label="Highway view">
+            <button
+              type="button"
+              className={`btn btn-chip view-switch-btn${viewMode === "strum" ? " is-active" : ""}`}
+              aria-pressed={viewMode === "strum"}
+              onClick={() => handleViewMode("strum")}
+            >
+              Strum view
+            </button>
+            <button
+              type="button"
+              className={`btn btn-chip view-switch-btn${viewMode === "highway" ? " is-active" : ""}`}
+              aria-pressed={viewMode === "highway"}
+              onClick={() => handleViewMode("highway")}
+            >
+              Highway view
+            </button>
+          </div>
+          <button
+            type="button"
+            className={`btn beginner-toggle${easyMode ? " btn-primary" : " btn-chip"}`}
+            aria-pressed={easyMode}
+            onClick={handleToggleEasy}
+          >
+            {easyMode ? "Easy mode: On" : "Easy mode: Off"}
+          </button>
+        </div>
       </section>
 
       <div className="play-toolbar" role="group" aria-label="Chart selection and focus">
@@ -1254,15 +1419,28 @@ function PlayStudio() {
             </div>
 
             <div className="highway-stage">
-              <HighwayCanvas
-                ref={highwayRef}
-                chart={practiceChart}
-                getSongTime={getSongTime}
-                isPlaying={transportState === "playing"}
-                speed={speed}
-                activePad={activePadFilter}
-                keyHints={keyHints}
-              />
+              {viewMode === "strum" ? (
+                <StrumCanvas
+                  ref={highwayRef}
+                  chart={practiceChart}
+                  getSongTime={getSongTime}
+                  isPlaying={transportState === "playing"}
+                  speed={speed}
+                  activePad={activePadFilter}
+                  keyHints={keyHints}
+                  onStrum={() => handleStrumRef.current(performance.now())}
+                />
+              ) : (
+                <HighwayCanvas
+                  ref={highwayRef}
+                  chart={practiceChart}
+                  getSongTime={getSongTime}
+                  isPlaying={transportState === "playing"}
+                  speed={speed}
+                  activePad={activePadFilter}
+                  keyHints={keyHints}
+                />
+              )}
               {countIn.active ? (
                 <div className="count-in-overlay" role="status" aria-live="assertive">
                   <span className="count-in-label">Count-in</span>
@@ -1321,6 +1499,28 @@ function PlayStudio() {
           </div>
         </div>
       </div>
+
+      <div className={`kit-status kit-status-${kitStatus}`} role="status">
+        <strong>
+          {kitStatus === "recorded"
+            ? "Recorded acoustic drum kit loaded"
+            : kitStatus === "synth"
+              ? "Built-in synth kit active (recorded kit unavailable)"
+              : "Loading recorded acoustic drum kit…"}
+        </strong>
+        <span>
+          {kitStatus === "recorded"
+            ? ACOUSTIC_KIT_CREDIT
+            : "Real sampled hits load in the background; every pad already plays."}
+        </span>
+      </div>
+
+      <SongPartsPanel
+        chart={practiceChart}
+        parts={songParts}
+        activePartIndex={activePartIndex}
+        onPlayPart={handlePlayPart}
+      />
 
       <TelemetryPanel
         open={telemetryOpen}

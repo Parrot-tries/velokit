@@ -1,0 +1,15 @@
+﻿Acoustic drum kit for VeloKit
+================================
+
+Recorded drum hits by Re: TUNES for fingerdrum.io (Acoustic kit),
+converted from 16-bit 48 kHz stereo WAV to 192 kbps MP3 for VeloKit.
+
+Source: https://fingerdrum.io/sample-kits#acoustic
+
+Credits - samples edited (mixed from the original recordings, trimmed, levelled and processed for this kit):
+- DRSKit by DrumGizmo & Jes Eiler (DRSDrums). License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Source: https://drumgizmo.org/wiki/doku.php?id=kits:drskit
+- Virtuosity Drums by Versilian Studios & Karoryfer Samples. License: CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/). Source: https://github.com/sfzinstruments/virtuosity_drums
+- VCSL by Versilian Studios. License: CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/). Source: https://github.com/sgossner/VCSL
+
+CC BY 4.0: free to use, share and adapt, also commercially, if you credit the authors as above.
+CC0 1.0: public domain, no conditions.

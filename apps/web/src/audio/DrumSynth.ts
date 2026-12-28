@@ -1,6 +1,12 @@
 import type { DrumPadId } from "@velokit/chart-schema";
+import type { DrumSampleBank } from "./DrumKitSamples";
 
 type Pad = DrumPadId;
+
+interface OpenHatSampleVoice {
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+}
 
 interface FilterSpec {
   type: BiquadFilterType;
@@ -35,6 +41,11 @@ const NOISE_SECONDS = 5;
 const METAL_SECONDS = 5;
 const ROOM_SECONDS = 0.95;
 const SOURCE_MARGIN = 0.05;
+/** Below this normalized velocity the soft recorded layer answers, above it the hard layer. */
+const SAMPLE_LAYER_SPLIT = 0.48;
+/** The recorded kit already carries room mics, so the synth room send stays subtle. */
+const SAMPLE_ROOM_SEND = 0.05;
+const SAMPLE_FADE_OUT_SEC = 0.012;
 
 /** Stereo placement and room send per pad, from a right-handed drummer's seat. */
 const PAD_PLACEMENT: Record<Pad, PadPlacement> = {
@@ -83,11 +94,28 @@ export class DrumSynth {
   private readonly ctx: BaseAudioContext;
   private readonly buffers: ContextBuffers;
   private openHatVoice: OpenHatVoice | null = null;
+  private openHatSample: OpenHatSampleVoice | null = null;
+  private sampleBank: DrumSampleBank | null = null;
+  private sampleCursor: Partial<Record<Pad, number>> = {};
   private randomState = 0x6d2b79f5;
 
   constructor(ctx: BaseAudioContext) {
     this.ctx = ctx;
     this.buffers = getContextBuffers(ctx);
+  }
+
+  /**
+   * Installs a decoded recorded kit. Once present, hits play the recorded samples with
+   * velocity layers and round-robin alternates; the procedural voices stay as the fallback
+   * while the kit is loading or if decoding fails.
+   */
+  setSampleBank(bank: DrumSampleBank | null): void {
+    this.sampleBank = bank;
+    this.sampleCursor = {};
+  }
+
+  hasSampleBank(): boolean {
+    return this.sampleBank !== null;
   }
 
   /** Triggers any canonical VeloKit pad. `when` is an AudioContext timestamp. */
@@ -104,6 +132,7 @@ export class DrumSynth {
     if (safeVelocity <= 0 || safeScale <= 0 || level <= 0.0001) return;
     const safeWhen = Number.isFinite(when) ? when : this.ctx.currentTime;
     const t = Math.max(safeWhen, this.ctx.currentTime + 0.0005);
+    if (this.playSample(pad, t, level, destination)) return;
     const placement = PAD_PLACEMENT[pad];
     const bus = this.createVoiceBus(destination, placement.pan, placement.room);
 
@@ -175,13 +204,37 @@ export class DrumSynth {
 
   /** Immediately silences a ringing open hi-hat (also happens when the closed hat hits). */
   chokeOpenHat(when: number = this.ctx.currentTime): void {
-    const voice = this.openHatVoice;
-    if (!voice) return;
-    this.openHatVoice = null;
     const t = Math.max(Number.isFinite(when) ? when : this.ctx.currentTime, this.ctx.currentTime);
-    for (const envelope of voice.envelopes) {
+    const voice = this.openHatVoice;
+    if (voice) {
+      this.openHatVoice = null;
+      for (const envelope of voice.envelopes) {
+        try {
+          const param = envelope.gain;
+          if (typeof param.cancelAndHoldAtTime === "function") {
+            param.cancelAndHoldAtTime(t);
+          } else {
+            param.cancelScheduledValues(t);
+            param.setValueAtTime(Math.max(param.value, MIN_GAIN), t);
+          }
+          param.exponentialRampToValueAtTime(MIN_GAIN, t + 0.022);
+        } catch {
+          // A voice that already ended cannot be ramped; nothing to silence.
+        }
+      }
+      for (const source of voice.sources) {
+        try {
+          source.stop(t + 0.03);
+        } catch {
+          // Already stopped and cleaned up.
+        }
+      }
+    }
+    const sampleVoice = this.openHatSample;
+    if (sampleVoice) {
+      this.openHatSample = null;
       try {
-        const param = envelope.gain;
+        const param = sampleVoice.gain.gain;
         if (typeof param.cancelAndHoldAtTime === "function") {
           param.cancelAndHoldAtTime(t);
         } else {
@@ -189,17 +242,69 @@ export class DrumSynth {
           param.setValueAtTime(Math.max(param.value, MIN_GAIN), t);
         }
         param.exponentialRampToValueAtTime(MIN_GAIN, t + 0.022);
+        sampleVoice.source.stop(t + 0.03);
       } catch {
-        // A voice that already ended cannot be ramped; nothing to silence.
+        // The recorded open hat already ended; nothing left to choke.
       }
     }
-    for (const source of voice.sources) {
-      try {
-        source.stop(t + 0.03);
-      } catch {
-        // Already stopped and cleaned up.
-      }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Recorded kit voice
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Plays one recorded hit when a sample bank is installed. Returns false when the pad has
+   * no recorded sample, which drops the caller back to the procedural voice.
+   */
+  private playSample(pad: Pad, t: number, level: number, destination: AudioNode): boolean {
+    const padBank = this.sampleBank?.pads[pad];
+    if (!padBank) return false;
+    const useSoft = level < SAMPLE_LAYER_SPLIT && padBank.soft.length > 0;
+    const layer = useSoft ? "soft" : padBank.hard.length > 0 ? "hard" : "soft";
+    const list = layer === "soft" ? padBank.soft : padBank.hard;
+    if (list.length === 0) return false;
+
+    const cursor = this.sampleCursor[pad] ?? 0;
+    const sample = list[cursor % list.length];
+    if (!sample) return false;
+    this.sampleCursor[pad] = (cursor + 1) % 100_000;
+
+    if (pad === "hihat_closed" || pad === "hihat_open") this.chokeOpenHat(t);
+
+    const placement = PAD_PLACEMENT[pad];
+    const bus = this.createVoiceBus(destination, placement.pan, SAMPLE_ROOM_SEND);
+    const source = this.ctx.createBufferSource();
+    source.buffer = sample.buffer;
+    // A touch of detune keeps repeated round robins from sounding stamped.
+    source.playbackRate.value = clamp(this.humanize(layer === "soft" ? 0.004 : 0.007), 0.9, 1.1);
+
+    const velocityGain = useSoft
+      ? clamp(level / SAMPLE_LAYER_SPLIT, 0.12, 1)
+      : clamp(0.55 + ((level - SAMPLE_LAYER_SPLIT) / (1 - SAMPLE_LAYER_SPLIT)) * 0.5, 0.3, 1.08);
+    const top = Math.max(MIN_GAIN * 2, sample.scale * velocityGain);
+
+    const gain = this.createGain(MIN_GAIN);
+    const duration = sample.buffer.duration / Math.max(0.5, source.playbackRate.value);
+    gain.gain.setValueAtTime(MIN_GAIN, t);
+    gain.gain.linearRampToValueAtTime(top, t + 0.0015);
+    if (Number.isFinite(duration) && duration > SAMPLE_FADE_OUT_SEC * 2 && pad !== "hihat_open") {
+      const fadeStart = t + duration - SAMPLE_FADE_OUT_SEC;
+      gain.gain.setValueAtTime(top, fadeStart);
+      gain.gain.linearRampToValueAtTime(MIN_GAIN, t + duration);
     }
+    source.connect(gain);
+    gain.connect(bus);
+    source.start(t);
+
+    if (pad === "hihat_open") {
+      const voice: OpenHatSampleVoice = { source, gain };
+      this.openHatSample = voice;
+      source.onended = () => {
+        if (this.openHatSample === voice) this.openHatSample = null;
+      };
+    }
+    return true;
   }
 
   // ---------------------------------------------------------------------------

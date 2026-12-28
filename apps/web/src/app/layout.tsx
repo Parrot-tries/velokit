@@ -9,7 +9,7 @@ export const metadata: Metadata = {
     template: "%s · VeloKit",
   },
   description:
-    "VeloKit is an open-source drum-learning rhythm game and practice studio: falling-note highway, SVG kit, Web MIDI, Web Audio worklet clock, calibration wizard, chart editor and local auto-chart.",
+    "VeloKit is an open-source drum-learning rhythm game and practice studio: single-lane strum view with timestamps, timestamped per-part Song map, recorded acoustic drum kit, SVG kit, Web MIDI, Web Audio worklet clock, calibration wizard, chart editor and local auto-chart.",
   applicationName: "VeloKit",
   keywords: [
     "drum practice",

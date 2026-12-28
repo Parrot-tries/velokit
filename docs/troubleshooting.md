@@ -34,12 +34,29 @@ after a pause mid-song never replays the count-in.
 
 ## Drum pad sounds feel quiet or thin on laptop speakers
 
-VeloKit's kit is synthesized, not sampled. Kick, tom and floor-tom energy sits mostly below 250 Hz,
-so tiny laptop speakers cannot reproduce the body; use headphones or speakers with a woofer. The
-kick and toms carry stick/beater upper layers so they stay audible on small speakers, and the master
-bus has a limiter so stacked hits and guide layers do not clip. If a pad sounds wrong after a browser
-update, reload the page to rebuild the generated noise, metal, room buffers and voices on a fresh
-`AudioContext`.
+VeloKit plays a recorded acoustic kit (Re: TUNES, CC BY 4.0) bundled under
+`/drums/acoustic/` (21 stereo MP3s, 624 KB). The kit normalises each hit's peak at decode time, so
+pads should sit at a similar level out of the box. Kick, tom and floor-tom energy still sits mostly
+below 250 Hz, so tiny laptop speakers cannot reproduce the body; use headphones or speakers with a
+woofer.
+
+- Under the kit, `.kit-status` should read **Recorded acoustic drum kit loaded**. If it reads
+  **Built-in synth kit active (recorded kit unavailable)**, the MP3s could not be fetched or decoded
+  (blocked `/drums/` path, offline dev server without `public/`, or unsupported decode); reload once,
+  and check that `public/drums/acoustic/` is served. The synth fallback keeps every pad playable.
+- Guide hits use the same recorded kit. For recorded songs they start off; turn **Guide hits** on
+  under Sound to hear the chart's drums (and confirm the kit is loading).
+- The master bus keeps a limiter, so stacked hits do not clip. If you loaded an external song with
+  very loud drums, lower your system volume rather than relying on the chart offset.
+
+## Strum view: no sound when pressing Space, or presses do not score
+
+Strum view snaps a Space press or lane tap to the nearest chord block within ±120 ms. If the next
+block is further away than that, the press is ignored, so a slow double-tap between blocks makes no
+sound and no stray count. Wait until the block touches the amber strum line. Each block names its
+drums; with **Pad focus** set to one pad, blocks that do not contain that pad are dimmed and do not
+score. Use **Highway view** in the view switch (top right of the how-to bar) if you prefer the
+ten-lane keys.
 
 ## The clock worklet is offline ("worklet idle")
 

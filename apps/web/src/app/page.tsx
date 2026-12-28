@@ -5,7 +5,7 @@ import {
   countBars,
 } from "@velokit/chart-schema";
 
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.4.0";
 const REPO_URL = "https://github.com/Parrot-tries/velokit";
 const RELEASES_URL = `${REPO_URL}/releases`;
 const DOCS_URL = `${REPO_URL}/tree/main/docs`;
@@ -33,9 +33,9 @@ const DOWNLOAD_STEPS = [
   },
   {
     step: "04",
-    title: "Press Open in Play and follow the blocks",
+    title: "Press Open in Play and strum the blocks",
     body:
-      "You do not have to edit hits first. The chart is saved automatically, the audio preloads from the local cache and a four-beat count-in plays before anything starts. Easy mode starts at 0.65× speed with the metronome on; guide hits stay off by default for recorded songs, so VeloKit never adds drums to a track that has none. Pasting the same link again reopens the saved chart with no download.",
+      "You do not have to edit hits first. The chart is saved automatically, the audio preloads from the local cache and a four-beat count-in plays before anything starts. Strum view puts every hit on one lane: press Space or tap the lane as each timestamped block reaches the strum line and the recorded acoustic kit plays every drum in it. The Song map below lists each part with timestamps, drum-by-drum, and lets you loop one part at a time. Easy mode starts at 0.65× speed with the metronome on; guide hits stay off by default for recorded songs, so VeloKit never adds drums to a track that has none.",
   },
   {
     step: "05",
@@ -306,10 +306,11 @@ export default function LandingPage() {
               Learn drums on a <em>falling-note highway</em> built for real practice.
             </h1>
             <p className="hero-lede">
-              VeloKit turns any song into a drum game you can practise at your own speed. Hit the key
-              on each falling block — no drum kit, no music reading, no account. Start with four free
-              grooves in Easy mode, or paste a YouTube link in the Windows app and VeloKit builds a
-              first chart for you, caches the audio and opens it in Play.
+              VeloKit turns any song into a drum game you can practise at your own speed. Strum each
+              block as it reaches the line and real recorded drums play — no drum kit, no music
+              reading, no account. Start with four free grooves in Easy mode, or paste a YouTube link
+              in the Windows app and VeloKit builds a first chart for you, caches the audio and opens
+              it in Play.
             </p>
             <div className="hero-actions">
               <a
@@ -483,11 +484,10 @@ export default function LandingPage() {
             <span className="eyebrow">Starter grooves</span>
             <h2 id="grooves-title">Four grooves, every pad in the kit</h2>
             <p>
-              Written for VeloKit under CC0-1.0 and played by the built-in acoustic drum engine:
-              each pad is modelled in real time from a tuned head, stick attack, shell or wire
-              noise, cymbal wash and one shared room. No sample packs to download, so they work
-              offline the moment the page loads. Jump straight in or open one in the studio to
-              remix it.
+              Written for VeloKit under CC0-1.0 and played by the recorded acoustic drum kit bundled
+              in the app (Re: TUNES, CC BY 4.0): real kick, snare, hi-hat, toms, crash and ride hits
+              with soft/hard velocity layers and round-robin alternates. Every groove opens in the
+              Strum view timeline with a per-part, per-drum Song map and timestamps.
             </p>
           </div>
           <div className="groove-grid">
