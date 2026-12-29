@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, type ChangeEvent, type Ref } from "react";
+import { useRef, useState, type ChangeEvent, type Ref } from "react";
 
 export const PRACTICE_SPEEDS = [0.5, 0.65, 0.75, 0.85, 1, 1.1, 1.25] as const;
 
@@ -125,6 +125,7 @@ export function TransportBar({
 }: TransportBarProps) {
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const midiInputRef = useRef<HTMLInputElement | null>(null);
+  const [showMore, setShowMore] = useState(false);
   const isPlaying = transportState === "playing";
   const hasLoopRange = loopStartSec !== null && loopEndSec !== null && loopEndSec > loopStartSec;
 
@@ -190,14 +191,32 @@ export function TransportBar({
               {PRACTICE_SPEEDS.map((option) => (
                 <option key={option} value={option}>
                   {option.toFixed(2).replace(/0$/, "").replace(/\.$/, "")}× speed
+                  {option === 0.65 ? " (Easy)" : option === 1 ? " (Normal)" : ""}
                 </option>
               ))}
             </select>
           </label>
+          <button
+            type="button"
+            className={`btn btn-chip transport-more-toggle${showMore ? " is-active" : ""}`}
+            aria-expanded={showMore}
+            aria-controls="transport-more"
+            onClick={() => setShowMore((open) => !open)}
+          >
+            {showMore ? "Hide more controls" : "More controls"}
+          </button>
         </div>
       </div>
 
-      <div className="transport-grid">
+      {!showMore ? (
+        <p className="transport-simple-hint">
+          Just Play, then press Space on each block. Loop, metronome, count-in, offset and tools live
+          under <strong>More controls</strong>.
+        </p>
+      ) : null}
+
+      {showMore ? (
+      <div className="transport-grid" id="transport-more">
         <div className="transport-group" role="group" aria-label="A-B loop">
           <span className="control-label">A-B loop</span>
           <div className="control-row">
@@ -370,7 +389,8 @@ export function TransportBar({
           </div>
         </div>
       </div>
-      {loopEnabled && !hasLoopRange ? (
+      ) : null}
+      {showMore && loopEnabled && !hasLoopRange ? (
         <p className="transport-hint" role="status">
           Loop is armed. Set A and B while practicing, then playback will wrap between them.
         </p>

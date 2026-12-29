@@ -251,13 +251,41 @@ strip per drum and a brighter glow on the next block. A left ruler labels every 
 every downbeat with `BAR n`; a `NEXT` chip counts down to the next block. `StrumCanvas` exposes the
 same `HighwayHandle` (`pulse`, `clearPulses`) as `HighwayCanvas`.
 
-Input: in Strum view, Space (instead of the kick key) and pointer-down on the canvas call
+Density: each block measures its pixel gap to the neighbouring blocks
+(`deltaSec × hitLineY / lookaheadSec`). When the smaller gap is under 46 px (chords) or 38 px (single
+hits), the block collapses into a slim rounded bar (height `clamp(gap × 0.52, 7, 24)`) with the lead
+colour gradient and one coloured dot per drum instead of full text. This keeps 16th-note runs and tom
+fills from stacking on small screens.
+
+Input: in Strum view, Space (instead of the kick key) and pointer-down on the canvas are the one-key
+control. When the engine is stopped or paused they call `togglePlay` (plain `togglePlayRef`, so
+Space resumes too); during the count-in `handleStrum` returns early; while playing they call
 `handleStrum`, which finds the nearest block within `STRUM_WINDOW_SEC = 0.12` s of the current song
 time (`findStrumGroup`) and fires every note in it through `handlePadPress` (sound + detector
 judging). Presses with no block in range are ignored rather than firing a stray drum. Individual pad
 keys keep working, and `Highway view` restores the ten-lane canvas.
 
-### 5.3 Song map (`lib/songParts.ts`, `SongPartsPanel.tsx`)
+### 5.3 Coach bar (`lib/coach.ts`, `CoachBar.tsx`)
+
+`buildCoachView(input)` is a pure function over the strum groups, song parts, song time, transport
+state and count-in counters. It returns one `CoachView`:
+`{ tone, headline, detail, deltaSec, groupIndex, partLabel }`.
+
+- `empty` — chart has no notes.
+- `ready` — stopped: "Press Space or Enter to start", first block named, count-in note.
+- `countin` — playing during lead-in: "Count-in · N of 4" plus the first block.
+- `paused` — "Paused" with the next block and timestamp.
+- `waiting` — next block more than `STRUM_WINDOW_SEC` away: "Next: <drums>" and a live countdown.
+- `now` — next block is within ±120 ms: "STRUM NOW — press Space or tap the lane".
+- `done` — playing past the last block.
+
+`CoachBar` mirrors its props into a ref, runs its own `requestAnimationFrame` loop, builds the view
+and writes `textContent` / `data-tone` directly to DOM refs. It only touches the DOM when the
+`tone|headline|detail|partLabel|groupIndex` key changes, and updates the countdown every frame. Only
+the headline has `aria-live="polite"`; the countdown is `aria-hidden`. The part chip comes from
+`findPartAt(parts, time)` (`Part 1 · Bars 1–4 · Opening groove`).
+
+### 5.4 Song map (`lib/songParts.ts`, `SongPartsPanel.tsx`)
 
 `buildSongParts(chart)` groups bars into parts (4 bars up to 16 total bars, 8 bars up to 48, then
 about twelve parts for longer songs, capped at 64 bars per part). Notes within 1 µs of a bar boundary
@@ -269,7 +297,7 @@ timestamps, roles, drum rows with coloured cells and a **Loop this part** button
 sets the A-B loop to the part, seeks to its start and starts playback. The Play screen tracks the
 active part from the transport clock and highlights it.
 
-### 5.4 SVG kit (`DrumKitSvg.tsx`)
+### 5.5 SVG kit (`DrumKitSvg.tsx`)
 
 A hand-built 720×500 SVG kit with gradients, filters and ten hit zones (kick, snare, closed and open
 hi-hat, three toms, two crashes, ride). Each pad is a focusable `role="button"` with pointer and
@@ -278,17 +306,24 @@ ellipse (`DrumKitHandle.pulse(pad, judgment, hand)`); the open hi-hat top cymbal
 opened. The sticking badge updates only when a hit occurs. Reduced motion skips animations while
 still updating the badge and visuals.
 
-### 5.5 Transport, HUD and telemetry
+### 5.6 Transport, HUD and telemetry
 
-`TransportBar` is a controlled component: play/pause (Enter), stop, speed, A-B loop controls, chart
-offset, metronome/guide toggles, file pickers, calibration/MIDI/telemetry/export buttons. The time
-readout is a `<span>` whose `textContent` is written directly from the animation-frame loop; React
-never re-renders for the clock.
+`TransportBar` is a controlled component with a local `showMore` flag. The always-visible row holds
+play/pause (Enter), stop, the time readout, the speed select (labelled `× speed (Easy)` /
+`× speed (Normal)` at the preset values) and a **More controls** button (`aria-expanded`,
+`aria-controls="transport-more"`). The secondary groups — A-B loop, chart offset, Sound
+(metronome/guide/count-in/load audio/import MIDI) and Tools (calibrate/MIDI Learn/telemetry/export)
+— plus the loop hint and `.transport-grid` are only rendered while `showMore` is true. When folded,
+a one-line `.transport-simple-hint` explains where they live. The time readout is a `<span>` whose
+`textContent` is written directly from the animation-frame loop; React never re-renders for the
+clock.
 
 On the play page, React state changes only on discrete events: engine state/seek/loop/ended events,
-detector judgments, settings edits, modal flags and file load results. The HUD (combo, score, accuracy,
-timing bias) derives from the latest `DetectorSummary`. `TelemetryPanel` polls `engine.getTelemetry()`
-at 4 Hz only while the drawer is open.
+detector judgments, settings edits, modal flags and file load results. The HUD shows three cells
+(combo with max/stray, accuracy with judged count, score with P/G/OK/M counts) from
+`DetectorSummary`; timing bias and the ±35/75/120 ms window note live in a **More stats** `<details>`
+below the transport. `TelemetryPanel` polls `engine.getTelemetry()` at 4 Hz only while the drawer is
+open.
 
 ## 6. Pages and shareable state
 
@@ -301,6 +336,10 @@ at 4 Hz only while the drawer is open.
   the practiced chart while keeping the full chart for export. Play also warms the recorded drum kit
   on mount, reports its state with the CC BY credit in `.kit-status`, and renders the Song map below
   the kit.
+- `/start` leads with four **Pick a groove** cards generated from `STARTER_GROOVES` and
+  `STARTER_GROOVE_BLURBS`: level (`Start here` / `Next step` / `Stretch`), BPM, Easy-mode duration
+  (`audio.durationSec / 0.65`, rounded) and blurb, with `Play easy` (`/play?easy=1&groove=<id>`) and
+  `Normal speed` links.
 - `/studio` hosts local audio decoding, the timeline editor, the experimental auto-chart worker and
   the saved-chart library. Starting from a starter groove creates a remix copy with a fresh id so the
   CC0 original stays untouched.
@@ -460,6 +499,7 @@ The crate forbids `unwrap()` on parsing paths, compiles clean under
 | Judging | `apps/web/src/__tests__/HitDetector.test.ts` | Formula, window boundaries, stray presses, auto-miss, loop re-arm, summaries, bias |
 | Drum kit | `apps/web/src/__tests__/DrumSynth.test.ts` | Recorded sample bank: velocity layers, round robin, gain scaling, fallback for pads without samples, recorded open-hat choke; procedural fallback: layered pad voices, distinct voicings, saturation and panning, tail lengths, shared buffers, silent/invalid triggers, metronome click |
 | Song parts | `apps/web/src/__tests__/songParts.test.ts` | `m:ss` formatting, strum grouping and snap lookup, bar-aligned part split, timestamped boundaries, per-drum step grids, note coverage across all starter grooves, tom-fill roles |
+| Coach | `apps/web/src/__tests__/coach.test.ts` | Chord naming, active-block index, part chips, ready/count-in/waiting/now/paused/done/empty Coach states |
 | Storage | `apps/web/src/__tests__/Storage.test.ts` | Defaults, validation, v0 migration, calibration, settings, charts, history limits, backup round-trip |
 | Rust DSP | `crates/velokit-dsp/tests/dsp_tests.rs` | Schema serde round-trips, validation parity, MIDI parsing edge cases, onset detection on synthetic audio, quantization, WASM JSON envelopes |
 | Browser | `apps/web/e2e/*.spec.ts` | Landing, play URL state, keyboard trigger, telemetry drawer, studio timeline + save, calibration wizard save, live playback + worklet telemetry + A-B loop wrap, local WAV decode + worker fallback + apply hits, strum view + recorded kit status/credit, Song map parts/grids, Space strum scoring, part looping + `view=highway` state |

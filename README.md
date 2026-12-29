@@ -11,7 +11,7 @@ grooves, or paste a YouTube link in the desktop app to fetch its audio on your m
 run the auto-chart worker. A timestamped Song map breaks every chart into parts with per-drum step
 grids so you can see exactly what plays when.
 
-- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.4.0)
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.5.0)
 - **Windows installer:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe>
 - **Portable exe:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Portable.exe>
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
@@ -40,14 +40,14 @@ flags) and bundles `yt-dlp.exe` for YouTube audio import.
    saving the chart. Review the hits, fix pad labels, then press **Open in Play**. Pasting the same
    link again reopens the saved chart and cached audio without downloading anything.
 6. In Play, a fresh start plays a four-beat count-in before the first note and audio. Strum view
-   (the default) puts every hit on one wide, timestamped lane: press Space or tap the lane when a
-   block reaches the strum line and every drum named in that block plays. The Song map below the
-   kit lists each part with timestamps and a drum-by-drum grid, and loops any part on one click.
-   Easy mode
+   (the default) puts every hit on one wide, timestamped lane and a **Coach** bar above it always
+   says what to press next. Press **Space** (or tap the lane) to start; press it again as each named
+   block reaches the amber line and every drum in that block plays. The Song map below the kit lists
+   each part with timestamps and a drum-by-drum grid, and loops any part on one click. Easy mode
    slows to 0.65× and enables the metronome; guide hits start **off** for recorded songs, so VeloKit
-   never adds drums to a track that has none (starter grooves still use guide hits). Switch guide
-   hits on under **Sound** only if you want a demo of the chart. The **Count-in** chip under
-   Sound turns the lead-in off.
+   never adds drums to a track that has none (starter grooves still use guide hits). Loop, offset,
+   sound toggles, file import, calibration and telemetry sit under **More controls**; guide hits
+   live under **Sound** and the **Count-in** chip turns the lead-in off.
 7. Internet access is needed only for the YouTube import itself. Playback uses the pre-decoded
    AudioBuffer, so no network latency is in the hit path.
 
@@ -81,13 +81,19 @@ traced server contains real files instead of pnpm junctions and can be copied in
 
 ## Why VeloKit
 
-- **Beginner-first.** The app opens on `/start`: three plain-language steps, a one-click Easy mode
-  preset, a ten-pad key map and a glossary of every label. Easy mode slows to 0.65× with the
+- **Beginner-first, guided by default.** The app opens on `/start`: three plain-language steps,
+  four one-click **Pick a groove** cards (each opens in Easy mode), a ten-pad key map and a glossary
+  of every label. On Play, a big **Coach** bar always names the next move — "Press Space or Enter to
+  start", "Next: Kick + Closed Hi-Hat", "STRUM NOW" — and Space both starts playback and strums the
+  nearest block. Secondary controls (A-B loop, offset, sound toggles, calibration, telemetry) stay
+  folded under **More controls**, the HUD shows Combo / Accuracy / Score with timing bias under
+  **More stats**, and Pad focus sits under **More song options**. Easy mode slows to 0.65× with the
   metronome on; a four-beat count-in plays before a fresh start, and guide hits stay off for recorded
   songs so no guide drums are layered over a drumless track.
 - **Strum view and Song map.** Every hit sits on one wide lane with `m:ss` timestamps and bar
   numbers; simultaneous drums merge into one named block (`KICK + CLOSED HI-HAT`). One key (Space)
-  or a tap plays the whole block as its drums fire together. Below the kit, the Song map lists each
+  starts playback, then plays the nearest block as its drums fire together; dense 16th-note runs
+  collapse into slim colour-coded bars so they never stack. Below the kit, the Song map lists each
   part with start/end timestamps, hit counts, a per-drum 16th-note grid and a button to loop that
   part. The ten-lane **Highway view** is one click away.
 - **Real recorded drums, bundled offline.** The kit is a recorded acoustic set by Re: TUNES
@@ -217,8 +223,8 @@ velokit/
 │   │                            CalibrationModal, MidiLearnModal, ChartTimelineEditor, ErrorBoundary
 │   ├── src/types/               velokit-desktop.d.ts (typed window.velokitDesktop bridge)
 │   ├── src/workers/             autoChart.worker.ts (WASM first, pure-TS FFT fallback, phase-snapped grid)
-│   ├── src/__tests__/           HitDetector, Storage, autoChartPost tests
-│   ├── e2e/                     Playwright smoke, playback + A-B loop, beginner/count-in, studio audio/worker specs
+│   ├── src/__tests__/           HitDetector, Storage, DrumSynth, songParts, coach, autoChartPost tests
+│   ├── e2e/                     Playwright smoke, playback + A-B loop, beginner/count-in, coach/strum, studio audio/worker specs
 │   └── scripts/build-worklets.mjs   esbuild bundle -> public/worklets/clock-engine.worklet.js
 ├── apps/desktop/                Electron shell for Windows: main.cjs, preload.cjs, lib/youtube.cjs,
 │                                scripts/fetch-ytdlp.mjs, scripts/prepare-runtime.mjs, assets/icon.ico

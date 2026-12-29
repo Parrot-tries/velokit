@@ -307,6 +307,7 @@ export const StrumCanvas = forwardRef(function StrumCanvas(
 
       const blockX = laneLeft + 18;
       const blockWidth = laneWidth - 36;
+      const pxPerSec = hitLineY / lookaheadSec;
       ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
       for (let index = firstVisible; index < allGroups.length; index += 1) {
@@ -318,12 +319,55 @@ export const StrumCanvas = forwardRef(function StrumCanvas(
         const progress = timeToNote / lookaheadSec;
         if (progress > 1.04) continue;
         const chord = group.notes.length > 1;
-        const blockHeight = chord ? 48 : 40;
-        const y = progress * hitLineY - blockHeight / 2;
         const lead = PAD_REGISTRY[group.leadPad];
         const dimmed = active !== null && !group.notes.some((note) => note.pad === active);
         const isNext = group === nextGroup && timeToNote < lookaheadSec * 0.55;
         const alpha = dimmed ? 0.2 : clamp(0.72 + (group.accent ? 0.28 : 0.12), 0.72, 1);
+
+        // Dense passages (16th-note runs, tom fills) would stack full blocks on top of each
+        // other, so they collapse into slim colour-coded bars and stay readable.
+        const prev = allGroups[index - 1];
+        const next = allGroups[index + 1];
+        const gapBelowPx = prev ? (group.timeSec - prev.timeSec) * pxPerSec : Infinity;
+        const gapAbovePx = next ? (next.timeSec - group.timeSec) * pxPerSec : Infinity;
+        const minGapPx = Math.min(gapBelowPx, gapAbovePx);
+        const dense = minGapPx < (chord ? 46 : 38);
+        if (dense) {
+          const stripHeight = clamp(minGapPx * 0.52, 7, 24);
+          const stripY = progress * hitLineY - stripHeight / 2;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          roundedRect(ctx, blockX, stripY, blockWidth, stripHeight, stripHeight / 2);
+          const stripGradient = ctx.createLinearGradient(blockX, 0, blockX + blockWidth, 0);
+          stripGradient.addColorStop(0, dimmed ? "#263043" : lead.color);
+          stripGradient.addColorStop(0.5, dimmed ? "#1c2637" : "#182334");
+          stripGradient.addColorStop(1, dimmed ? "#151d2b" : "#0d1320");
+          ctx.fillStyle = stripGradient;
+          ctx.fill();
+          ctx.lineWidth = group.accent ? 1.6 : 1;
+          ctx.strokeStyle = group.accent
+            ? "rgba(255,255,255,0.9)"
+            : isNext
+              ? "rgba(255, 225, 176, 0.85)"
+              : "rgba(255,255,255,0.22)";
+          ctx.stroke();
+          // One dot per drum in the chord, so a slim bar still says what plays.
+          const dotR = Math.min(4, stripHeight * 0.28);
+          const dotsWidth = group.notes.length * (dotR * 2 + 4);
+          let dotX = blockX + blockWidth - dotsWidth - 8 + dotR;
+          for (const note of group.notes) {
+            ctx.beginPath();
+            ctx.arc(dotX, stripY + stripHeight / 2, dotR, 0, Math.PI * 2);
+            ctx.fillStyle = dimmed ? "#4b5b73" : PAD_REGISTRY[note.pad].color;
+            ctx.fill();
+            dotX += dotR * 2 + 4;
+          }
+          ctx.restore();
+          continue;
+        }
+
+        const blockHeight = chord ? 48 : 40;
+        const y = progress * hitLineY - blockHeight / 2;
 
         ctx.save();
         ctx.globalAlpha = alpha;
@@ -522,7 +566,7 @@ export const StrumCanvas = forwardRef(function StrumCanvas(
         ctx.textBaseline = "middle";
         ctx.font = `700 12px ${fontMono}`;
         ctx.fillStyle = "rgba(215, 226, 242, 0.62)";
-        ctx.fillText("PRESS PLAY OR ENTER · THEN STRUM EACH BLOCK", laneLeft + laneWidth / 2, 56);
+        ctx.fillText("PRESS SPACE OR ENTER TO START", laneLeft + laneWidth / 2, 56);
         ctx.restore();
       }
     };

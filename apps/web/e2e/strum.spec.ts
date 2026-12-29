@@ -57,6 +57,7 @@ test.describe("VeloKit strum view, recorded kit and song map", () => {
     await expect(page.locator(".kit-status")).toHaveClass(/kit-status-recorded/, { timeout: 20_000 });
 
     // Turn the count-in off so the first blocks start immediately.
+    await page.getByRole("button", { name: "More controls" }).click();
     await page.getByRole("button", { name: "Count-in" }).click();
     await page.getByRole("button", { name: /play playback/i }).click();
     await expect(page.getByRole("button", { name: /pause playback/i })).toBeVisible();

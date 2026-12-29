@@ -37,6 +37,7 @@ test.describe("VeloKit playback", () => {
     await expect(page.locator(".hud-combo small")).toContainText(/[1-9]\d* stray/);
 
     // Set an A-B loop while playing and wait for at least one wrap.
+    await page.getByRole("button", { name: "More controls" }).click();
     await page.getByRole("button", { name: "Set A", exact: true }).click();
     await page.waitForTimeout(650);
     await page.getByRole("button", { name: "Set B", exact: true }).click();
@@ -71,7 +72,8 @@ test.describe("VeloKit playback", () => {
   test("pressing Enter toggles playback and Stop rewinds to zero", async ({ page }) => {
     const errors = collectPageErrors(page);
     await page.goto("/play");
-    await page.locator(".highway-wrapper").click();
+    // Clicking the lane in strum view starts playback, so focus elsewhere before testing Enter.
+    await page.locator("h1").first().click();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("button", { name: /pause playback/i })).toBeVisible();
     await page.waitForTimeout(500);

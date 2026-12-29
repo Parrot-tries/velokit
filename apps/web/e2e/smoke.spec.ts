@@ -36,6 +36,9 @@ test.describe("VeloKit smoke", () => {
     await expect(page.getByLabel("Pad focus filter")).toHaveValue("kick");
     await expect(page.getByLabel("Practice speed")).toHaveValue("0.75");
     await expect(page.locator(".toolbar-status")).toContainText(/filtered from/);
+    // Advanced transport controls stay folded until More controls is opened.
+    await expect(page.locator(".loop-readout")).toHaveCount(0);
+    await page.getByRole("button", { name: "More controls" }).click();
     await expect(page.locator(".loop-readout")).toContainText("A 00:01.50");
     await expect(page.locator(".loop-readout")).toContainText("B 00:04.00");
     await expect(page.getByRole("button", { name: /pause playback|play playback/i })).toBeVisible();
@@ -62,6 +65,7 @@ test.describe("VeloKit smoke", () => {
   test("telemetry drawer opens and closes", async ({ page }) => {
     const errors = collectPageErrors(page);
     await page.goto("/play");
+    await page.getByRole("button", { name: "More controls" }).click();
     await page.getByRole("button", { name: "Telemetry", exact: true }).click();
     const drawer = page.getByRole("complementary", { name: "Practice telemetry" });
     await expect(drawer).toBeVisible();

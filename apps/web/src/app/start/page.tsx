@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import {
   DEFAULT_KEYBINDS,
   PAD_DEFINITIONS,
+  STARTER_GROOVES,
+  STARTER_GROOVE_BLURBS,
   formatKeyCode,
 } from "@velokit/chart-schema";
 import type { VeloKitDesktopBridge } from "@/types/velokit-desktop";
@@ -12,22 +14,29 @@ import type { VeloKitDesktopBridge } from "@/types/velokit-desktop";
 const SETUP_EXE_URL =
   "https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe";
 const EASY_HREF = "/play?easy=1&groove=pocket-backbeat";
+const EASY_SPEED = 0.65;
+
+const DIFFICULTY_LABEL: Record<string, string> = {
+  beginner: "Start here",
+  intermediate: "Next step",
+  advanced: "Stretch",
+};
 
 const THREE_STEPS = [
   {
     number: "1",
     title: "Press Play or Enter",
-    body: "You hear four count-in clicks, then the drums, guide hits and metronome start together. You can stop and restart at any time.",
+    body: "Four clicks count you in, then the song starts. You can pause or restart any time with the same button.",
   },
   {
     number: "2",
-    title: "Strum each block",
-    body: "When a block reaches the amber strum line, press Space or tap the lane. Each block names the drums inside it (kick, snare, closed hi-hat...) and plays them all together. You can still press a single drum's own key, or tap the kit on screen.",
+    title: "Press Space on each block",
+    body: "When a block reaches the amber line, press Space or tap the lane. The block names the drums inside it (Kick, Snare, Closed Hi-Hat…) and plays them together. A big Coach bar above the lane always tells you the next move.",
   },
   {
     number: "3",
-    title: "Stay in Easy mode at first",
-    body: "Easy mode drops to 0.65× speed and turns the metronome on. Starter grooves also turn guide hits on; recorded songs keep them off so VeloKit never adds drums that are not in the track. Switch back to normal speed whenever you feel ready — there is no score to lose.",
+    title: "Leave Easy mode on at first",
+    body: "Easy mode slows the song to 0.65× and turns the metronome on so you can hear the beat. There is no score to lose — speed up whenever it feels right.",
   },
 ] as const;
 
@@ -123,6 +132,54 @@ export default function StartPage() {
             </li>
           ))}
         </ol>
+      </section>
+
+      <section aria-labelledby="start-grooves-title">
+        <div className="start-section-head">
+          <h2 id="start-grooves-title">Pick a groove</h2>
+          <p>
+            Four free practice songs are built in. Each one opens in Easy mode, ready to play on
+            your keyboard. Start with Pocket Backbeat.
+          </p>
+        </div>
+        <div className="start-grooves">
+          {STARTER_GROOVES.map((groove) => {
+            const easySeconds = Math.round(groove.audio.durationSec / EASY_SPEED);
+            const minutes = Math.floor(easySeconds / 60);
+            const seconds = String(easySeconds % 60).padStart(2, "0");
+            const blurb = STARTER_GROOVE_BLURBS[groove.id] ?? "";
+            return (
+              <article
+                className={`start-groove-card${groove.id === "pocket-backbeat" ? " is-primary" : ""}`}
+                key={groove.id}
+              >
+                <div className="start-groove-tags">
+                  <span className={`start-groove-level level-${groove.difficulty}`}>
+                    {DIFFICULTY_LABEL[groove.difficulty] ?? groove.difficulty}
+                  </span>
+                  <span>{groove.tempo.bpm} BPM</span>
+                  <span>
+                    {minutes}:{seconds} in Easy mode
+                  </span>
+                </div>
+                <h3>{groove.title}</h3>
+                <p>{blurb}</p>
+                <div className="start-groove-actions">
+                  <Link
+                    href={`/play?easy=1&groove=${groove.id}`}
+                    className={`btn ${groove.id === "pocket-backbeat" ? "btn-primary" : "btn-chip"}`}
+                    data-testid={`start-groove-${groove.id}`}
+                  >
+                    Play easy
+                  </Link>
+                  <Link href={`/play?groove=${groove.id}`} className="btn btn-chip btn-ghost">
+                    Normal speed
+                  </Link>
+                </div>
+              </article>
+            );
+          })}
+        </div>
       </section>
 
       <section className="start-choice-grid" aria-label="Choose what to do next">

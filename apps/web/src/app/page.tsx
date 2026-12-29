@@ -5,7 +5,7 @@ import {
   countBars,
 } from "@velokit/chart-schema";
 
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.5.0";
 const REPO_URL = "https://github.com/Parrot-tries/velokit";
 const RELEASES_URL = `${REPO_URL}/releases`;
 const DOCS_URL = `${REPO_URL}/tree/main/docs`;
@@ -119,9 +119,9 @@ const ARCHITECTURE_HIGHLIGHTS = [
 const QUICK_START = [
   {
     step: "Step 1",
-    title: "Press one key to start",
+    title: "Press Space to start, then strum",
     body:
-      "Open Easy mode: 0.65× speed, guide hits and the metronome are already on. Press Enter, then hit Space each time a kick block crosses the amber line. Miss one? Nothing bad happens — keep going.",
+      "Open Easy mode: 0.65× speed, guide hits and the metronome are already on. Press Space to start, then tap Space again each time a named block crosses the amber line. A big Coach bar above the lane always says what is next. Miss one? Nothing bad happens — keep going.",
     href: "/play?easy=1&groove=pocket-backbeat",
     linkLabel: "Start easy — Pocket Backbeat",
   },
@@ -129,7 +129,7 @@ const QUICK_START = [
     step: "Step 2",
     title: "Slow down and loop the tricky part",
     body:
-      "Use the speed menu and the A-B loop buttons to repeat two bars until they feel natural. Calibration is optional: try it later if the score feels slightly early or late. The game plays fine without it.",
+      "The screen opens with only the essentials. Open More controls for speed, A-B loop, offset and sound toggles, or press Loop this part in the Song map below the kit to practise one section at a time. Calibration is optional: try it later if the score feels slightly early or late.",
     href: "/start",
     linkLabel: "Read the 3-step guide",
   },
@@ -487,7 +487,7 @@ export default function LandingPage() {
               Written for VeloKit under CC0-1.0 and played by the recorded acoustic drum kit bundled
               in the app (Re: TUNES, CC BY 4.0): real kick, snare, hi-hat, toms, crash and ride hits
               with soft/hard velocity layers and round-robin alternates. Every groove opens in the
-              Strum view timeline with a per-part, per-drum Song map and timestamps.
+              Strum view timeline with a live Coach bar, per-part Song map and timestamps.
             </p>
           </div>
           <div className="groove-grid">

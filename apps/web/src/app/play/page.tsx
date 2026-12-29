@@ -19,6 +19,7 @@ import { AudioEngine, type EngineEvent, type TransportState } from "@/audio/Audi
 import { ACOUSTIC_KIT_CREDIT } from "@/audio/DrumKitSamples";
 import { StrumCanvas } from "@/components/StrumCanvas";
 import { SongPartsPanel } from "@/components/SongPartsPanel";
+import { CoachBar } from "@/components/CoachBar";
 import {
   buildSongParts,
   buildStrumGroups,
@@ -370,7 +371,7 @@ function PlayStudio() {
    */
   const handleStrum = useCallback((performanceTimeMs: number) => {
     const engine = engineRef.current;
-    if (!engine) return;
+    if (!engine || engine.isCountingIn()) return;
     const pressTime = safeEventTimestamp(performanceTimeMs);
     const songTime = engine.performanceTimeToSongTime(pressTime);
     const groups = strumGroupsRef.current;
@@ -681,6 +682,13 @@ function PlayStudio() {
       if (event.code === "Space" && viewModeRef.current === "strum") {
         event.preventDefault();
         if (event.repeat) return;
+        const engine = engineRef.current;
+        // Space is the one key a beginner needs: it starts playback when stopped or
+        // paused, waits through the count-in, then strums the nearest block in play.
+        if (engine && !engine.isPlaying()) {
+          togglePlayRef.current();
+          return;
+        }
         handleStrumRef.current(event.timeStamp);
         return;
       }
@@ -1190,10 +1198,8 @@ function PlayStudio() {
           <span className="eyebrow">Practice studio</span>
           <h1>{baseChart.title}</h1>
           <p>
-            Strum view puts every hit on one wide lane: press Space (or tap the lane) as each block
-            reaches the amber line and all drums in the block play together. Press Enter to start or
-            pause. New here? Turn on Easy mode for a slower speed with the metronome, and every part
-            of the song is broken down with timestamps below the kit.
+            Follow the blocks down to the amber line and press <kbd>Space</kbd> — or tap the lane.
+            The Coach bar tells you what to do next.
           </p>
         </div>
         <div className="button-row">
@@ -1219,8 +1225,7 @@ function PlayStudio() {
               1
             </span>
             <span>
-              <strong>Press Play or Enter.</strong> You get four count-in clicks, then the drums
-              and metronome start.
+              <strong>Press Play or Enter.</strong> Four clicks count you in.
             </span>
           </li>
           <li>
@@ -1230,9 +1235,8 @@ function PlayStudio() {
             <span>
               {viewMode === "strum" ? (
                 <>
-                  <strong>Strum each block.</strong> Press Space or tap the lane as a block crosses
-                  the amber strum line — it names every drum inside and plays them together. Pad
-                  keys still work one by one.
+                  <strong>Press Space on each block</strong> when it hits the amber line — or tap
+                  the lane. Every drum in the block plays together.
                 </>
               ) : (
                 <>
@@ -1247,8 +1251,8 @@ function PlayStudio() {
               3
             </span>
             <span>
-              <strong>Start slow.</strong> Easy mode sets 0.65× speed and the metronome; the Song
-              map below the kit lists every part with timestamps so you can loop just one part.
+              <strong>Start slow.</strong> Easy mode slows the song and turns the metronome on. No
+              score to lose.
             </span>
           </li>
         </ol>
@@ -1322,21 +1326,24 @@ function PlayStudio() {
           </select>
         </label>
 
-        <label className="toolbar-field">
-          <span className="control-label">Pad focus</span>
-          <select
-            value={activePadFilter ?? ""}
-            onChange={(event) => handlePadFilterChange(event.target.value)}
-            aria-label="Pad focus filter"
-          >
-            <option value="">All ten pads</option>
-            {PAD_DEFINITIONS.map((pad) => (
-              <option key={pad.id} value={pad.id}>
-                {pad.label} only
-              </option>
-            ))}
-          </select>
-        </label>
+        <details className="toolbar-more">
+          <summary>More song options</summary>
+          <label className="toolbar-field">
+            <span className="control-label">Pad focus</span>
+            <select
+              value={activePadFilter ?? ""}
+              onChange={(event) => handlePadFilterChange(event.target.value)}
+              aria-label="Pad focus filter"
+            >
+              <option value="">All ten pads</option>
+              {PAD_DEFINITIONS.map((pad) => (
+                <option key={pad.id} value={pad.id}>
+                  {pad.label} only
+                </option>
+              ))}
+            </select>
+          </label>
+        </details>
 
         <div className="toolbar-spacer" />
 
@@ -1379,6 +1386,17 @@ function PlayStudio() {
       <div className="play-layout">
         <div className="play-stage">
           <div className="play-column">
+            <CoachBar
+              groups={strumGroups}
+              parts={songParts}
+              getSongTime={getSongTime}
+              transportState={transportState}
+              countInActive={countIn.active}
+              countInBeatsRemaining={countIn.beatsRemaining}
+              countInBeatsTotal={countIn.beatsTotal}
+              countInEnabled={countInEnabled}
+            />
+
             <div className="play-hud" aria-label="Live score summary">
               <div
                 className="hud-cell hud-combo"
@@ -1390,13 +1408,6 @@ function PlayStudio() {
                   max {summary.maxCombo} · {summary.strayPresses} stray
                 </small>
               </div>
-              <div className="hud-cell" title="Score grows with accurate hits.">
-                <span>Score</span>
-                <strong>{summary.score.toLocaleString("en-US")}</strong>
-                <small>
-                  {judged} / {summary.totalNotes} judged
-                </small>
-              </div>
               <div
                 className="hud-cell"
                 title="Accuracy: share of notes you hit. P = Perfect, G = Great, OK = Good, M = Miss."
@@ -1404,17 +1415,16 @@ function PlayStudio() {
                 <span>Accuracy</span>
                 <strong>{accuracyText}</strong>
                 <small>
+                  {judged} / {summary.totalNotes} judged
+                </small>
+              </div>
+              <div className="hud-cell" title="Score grows with accurate hits.">
+                <span>Score</span>
+                <strong>{summary.score.toLocaleString("en-US")}</strong>
+                <small>
                   P {summary.counts.perfect} · G {summary.counts.great} · OK{" "}
                   {summary.counts.good} · M {summary.counts.miss}
                 </small>
-              </div>
-              <div
-                className="hud-cell hud-bias"
-                title="Timing bias: early means rushing, late means dragging. Calibration fixes a steady offset."
-              >
-                <span>Timing bias</span>
-                <strong className={`bias-${summary.biasLabel}`}>{biasText}</strong>
-                <small>{averageText}</small>
               </div>
             </div>
 
@@ -1428,7 +1438,14 @@ function PlayStudio() {
                   speed={speed}
                   activePad={activePadFilter}
                   keyHints={keyHints}
-                  onStrum={() => handleStrumRef.current(performance.now())}
+                  onStrum={() => {
+                    const engine = engineRef.current;
+                    if (engine && !engine.isPlaying()) {
+                      togglePlayRef.current();
+                      return;
+                    }
+                    handleStrumRef.current(performance.now());
+                  }}
                 />
               ) : (
                 <HighwayCanvas
@@ -1451,6 +1468,21 @@ function PlayStudio() {
                 </div>
               ) : null}
             </div>
+
+            <details className="hud-more">
+              <summary>More stats</summary>
+              <div className="hud-more-grid">
+                <div className="hud-cell hud-bias">
+                  <span>Timing bias</span>
+                  <strong className={`bias-${summary.biasLabel}`}>{biasText}</strong>
+                  <small>{averageText}</small>
+                </div>
+                <p>
+                  Perfect ±35 ms · Great ±75 ms · Good ±120 ms. Early means rushing, late means
+                  dragging; Calibrate under More controls fixes a steady offset.
+                </p>
+              </div>
+            </details>
 
             <TransportBar
               chartTitle={baseChart.title}

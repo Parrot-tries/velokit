@@ -4,6 +4,66 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-29
+
+A clarity pass that makes VeloKit read like a guided instrument instead of a studio console:
+one Coach bar says what to press, one key starts and strums, and advanced controls stay folded
+until asked for.
+
+### Coach bar: one plain instruction at a time
+
+- New `lib/coach.ts` + `components/CoachBar.tsx`. The Coach sits above the Play lane and tells a
+  beginner exactly what to do next:
+  - **Stopped:** "Press Space or Enter to start" with the first block named.
+  - **Count-in:** "Count-in · N of 4" with a big beat number.
+  - **Waiting:** "Next: Kick + Closed Hi-Hat" with a live countdown (`in 1.2s` or `at 0:12`).
+  - **Strum window (±120 ms):** flashes "STRUM NOW — press Space or tap the lane" with a `NOW` badge.
+  - **Paused / finished / empty:** clear resume or restart instructions.
+- The Coach also shows the current part chip (`Part 1 · Bars 1–4 · Opening groove`) and updates
+  through refs on its own animation frame, so it never re-renders the Play page.
+
+### One key to start and strum
+
+- In Strum view, **Space** (and clicking/tapping the lane) now starts playback when stopped or
+  paused, waits through the count-in, then strums the nearest block during play. Presses between
+  blocks are still ignored; individual pad keys keep working.
+- The canvas empty-state prompt and Strum view legend now name Space directly.
+
+### Cleaner Play screen
+
+- **More controls** folds the secondary transport groups (A-B loop, chart offset, sound toggles,
+  load audio, import MIDI, calibration, MIDI Learn, telemetry, export) behind one toggle. The
+  default row is just Play, Stop, time, speed, and More controls, plus a one-line hint explaining
+  where the rest lives.
+- The HUD shows three cells (Combo, Accuracy, Score); timing bias moves into a **More stats**
+  foldout with the Perfect/Great/Good timing windows.
+- **Pad focus** moves into a **More song options** foldout in the toolbar.
+- The Play how-to bar and page intro are shorter; the Song map still lists every part with
+  timestamps and per-drum grids.
+
+### Strum view density
+
+- Dense passages (16th-note hats, tom fills, fast runs) now collapse into slim colour-coded bars
+  with one dot per drum in the chord instead of stacking full blocks on top of each other, so the
+  lane stays readable on phones and in the Linear Fill Study.
+
+### Start page: pick a groove
+
+- New **Pick a groove** section with four cards — one per starter groove — showing level
+  (`Start here`, `Next step`, `Stretch`), BPM, Easy-mode duration and blurb, with **Play easy**
+  (opens `/play?easy=1&groove=…`) and **Normal speed** links. Pocket Backbeat is highlighted as
+  the first groove.
+- The three steps now lead with Space and the Coach bar, and explain Easy mode in plain words.
+
+### Tests and versions
+
+- Web unit tests grew from 55 to 62 with `src/__tests__/coach.test.ts` (7 tests: block naming,
+  active-block lookup, part chips, ready/count-in/waiting/now/paused/done/empty Coach states).
+- Playwright grew from 18 to 20 with `e2e/coach.spec.ts` (Coach states, Space starts/resumes,
+  More controls folding, start-page groove card into Easy mode); existing specs updated to open
+  More controls where they exercise secondary transport controls.
+- Version 1.5.0 across root, web and desktop packages.
+
 ## [1.4.0] - 2026-12-28
 
 A real recorded drum kit, a single-lane Strum view designed to be far easier to play, and a

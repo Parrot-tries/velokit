@@ -51,12 +51,24 @@ woofer.
 
 ## Strum view: no sound when pressing Space, or presses do not score
 
-Strum view snaps a Space press or lane tap to the nearest chord block within ±120 ms. If the next
-block is further away than that, the press is ignored, so a slow double-tap between blocks makes no
-sound and no stray count. Wait until the block touches the amber strum line. Each block names its
-drums; with **Pad focus** set to one pad, blocks that do not contain that pad are dimmed and do not
-score. Use **Highway view** in the view switch (top right of the how-to bar) if you prefer the
-ten-lane keys.
+The Coach bar above the lane always shows the current step ("Press Space or Enter to start",
+"Next: …", "STRUM NOW"). When stopped or paused, Space starts or resumes playback; during the
+count-in, Space does nothing so you do not fire hits early. Once the song is playing, Strum view
+snaps a Space press or lane tap to the nearest chord block within ±120 ms. If the next block is
+further away than that, the press is ignored, so a slow double-tap between blocks makes no sound and
+no stray count. Wait until the block touches the amber strum line. Each block names its drums; with
+**Pad focus** set to one pad (under **More song options**), blocks that do not contain that pad are
+dimmed and do not score. Use **Highway view** in the view switch (top right of the how-to bar) if
+you prefer the ten-lane keys.
+
+## Where did Loop, Metronome, Calibration and the rest go?
+
+They are folded behind **More controls** in the transport panel so the default screen stays simple.
+Press **More controls** to reveal A-B loop, chart offset, Sound (metronome, guide hits, count-in,
+load audio, import MIDI) and Tools (calibrate, MIDI Learn, telemetry, export). The button changes to
+**Hide more controls** and the state is not persisted, so a fresh visit opens clean. Timing bias and
+the judgement windows are under **More stats** on the left of the Play screen; Pad focus is under
+**More song options** above the stage.
 
 ## The clock worklet is offline ("worklet idle")
 

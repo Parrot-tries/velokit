@@ -70,6 +70,24 @@ test.describe("VeloKit beginner path", () => {
       page.locator(".start-glossary dt").filter({ hasText: "Auto-chart" }),
     ).toHaveCount(1);
 
+    // Every starter groove has its own one-click Easy card; Pocket Backbeat leads.
+    await expect(page.locator(".start-groove-card")).toHaveCount(4);
+    await expect(page.locator(".start-groove-card h3")).toHaveText([
+      "Pocket Backbeat",
+      "Ghost-Note Funk",
+      "Linear Fill Study",
+      "Half-Time Shuffle",
+    ]);
+    await expect(page.getByTestId("start-groove-pocket-backbeat")).toHaveAttribute(
+      "href",
+      "/play?easy=1&groove=pocket-backbeat",
+    );
+    await expect(page.getByTestId("start-groove-ghost-note-funk")).toHaveAttribute(
+      "href",
+      "/play?easy=1&groove=ghost-note-funk",
+    );
+    await expect(page.locator(".start-groove-card").first()).toContainText("Start here");
+
     await expect(page.getByRole("link", { name: "Start here", exact: true }).first()).toBeVisible();
     expect(errors).toEqual([]);
   });
@@ -87,6 +105,9 @@ test.describe("VeloKit beginner path", () => {
 
     const speed = page.getByLabel("Practice speed");
     const easy = page.locator(".beginner-toggle");
+    // Secondary sound toggles live behind More controls so the page opens clean.
+    await expect(page.getByRole("button", { name: "Guide hits" })).toHaveCount(0);
+    await page.getByRole("button", { name: "More controls" }).click();
     const guideButton = page.getByRole("button", { name: "Guide hits" });
     const metronome = page.getByRole("button", { name: "Metronome" });
 
@@ -119,6 +140,7 @@ test.describe("VeloKit beginner path", () => {
     await page.goto("/play?groove=pocket-backbeat");
     await expect(page.getByRole("heading", { level: 1, name: "Pocket Backbeat" })).toBeVisible();
 
+    await page.getByRole("button", { name: "More controls" }).click();
     const countInButton = page.getByRole("button", { name: "Count-in" });
     await expect(countInButton).toHaveAttribute("aria-pressed", "true");
 
@@ -177,6 +199,7 @@ test.describe("VeloKit beginner path", () => {
     const errors = collectPageErrors(page);
     await page.goto("/play?groove=pocket-backbeat");
 
+    await page.getByRole("button", { name: "More controls" }).click();
     const countInButton = page.getByRole("button", { name: "Count-in" });
     await countInButton.click();
     await expect(countInButton).toHaveAttribute("aria-pressed", "false");
@@ -212,6 +235,7 @@ test.describe("VeloKit beginner path", () => {
     await page.goto("/play?custom=custom-local-test");
     await expect(page.getByRole("heading", { level: 1, name: "Recorded Song Test" })).toBeVisible();
 
+    await page.getByRole("button", { name: "More controls" }).click();
     const guideButton = page.getByRole("button", { name: "Guide hits" });
     const metronome = page.getByRole("button", { name: "Metronome" });
     await expect(guideButton).toHaveAttribute("aria-pressed", "false");
@@ -245,7 +269,7 @@ test.describe("VeloKit beginner path", () => {
       w.velokitDesktop = {
         isDesktop: true,
         platform: "win32",
-        versions: { app: "1.4.0", electron: "45.8.2", chrome: "140" },
+        versions: { app: "1.5.0", electron: "45.8.2", chrome: "140" },
         importYouTube: async (url: string) => {
           w.__pastedImports.push(url);
           return { ok: false, error: "Simulated import stop" };
