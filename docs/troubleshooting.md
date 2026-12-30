@@ -160,7 +160,10 @@ or missing hits. Adjust the controls and rerun:
   The "Use … BPM" button applies the estimate to the chart without moving existing notes. Tempo
   only affects timing when Grid snap is on.
 - **Long recordings:** the whole song is transcribed in 24 s kept windows with 2 s context, up to the
-  10-minute Studio limit. Longer songs take roughly 5–15 s in the browser warm.
+  10-minute Studio limit. Each window is resampled on demand, so a 4–5 minute song stays under about
+  1 GB and finishes in roughly 3–4 minutes on a typical desktop CPU (shorter tracks scale down). If
+  the window closes mid-analysis, update to v1.6.2 or later, where the full-song resampling buffers
+  that caused it were removed. The auto-chart progress bar names the current window.
 - **A saved link still shows the old chart:** charts saved by builds up to v1.6.0 came from the
   spectral-flux detector and have no model marker. Importing or pasting that link again in v1.6.1+
   rebuilds the chart from cached audio with the drum model automatically. If you edited the old

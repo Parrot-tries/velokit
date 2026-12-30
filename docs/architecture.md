@@ -415,25 +415,30 @@ between runs so the model stays warm in memory.
 
 ### 10.1 Dettato drum model (primary)
 
-1. The worker dynamically imports `/ort/ort.wasm.bundle.min.mjs` (ONNX Runtime Web 1.31.1,
-   single-threaded WASM, no SharedArrayBuffer needed), fetches `/models/dettato-drums.onnx`
-   (47.6 MB, Apache-2.0) and creates one `InferenceSession`.
-2. `resampleAudio` (`apps/web/src/engine/drumModel.ts`) band-limits and resamples the decoded mono
-   buffer to 44.1 kHz and 16 kHz with a 24-tap polyphase windowed-sinc filter (cutoff follows the
-   lower Nyquist so 48→16 kHz does not alias the 7.8–20 kHz band the model reads).
+1. The worker dynamically imports `/ort/ort.wasm.bundle.min.mjs` (ONNX Runtime Web 1.31.1), fetches
+   `/models/dettato-drums.onnx` (47.6 MB, Apache-2.0) and creates one `InferenceSession`. It uses up
+   to 4 WASM threads when the page is cross-origin isolated (the desktop shell sets COOP/COEP) and
+   one thread otherwise.
+2. `resampleAudio` (`apps/web/src/engine/drumModel.ts`) band-limits and resamples audio with a
+   24-tap polyphase windowed-sinc filter (cutoff follows the lower Nyquist so 48→16 kHz does not
+   alias the 7.8–20 kHz band the model reads). Resampling runs per window from the source samples,
+   never on the whole song at once, so memory stays flat on 4–5 minute tracks.
 3. The song is split into windows: up to 28 s long, kept region 24 s with 2 s context on each side,
-   the final window slid back so the whole recording is covered. Each window runs the model with
-   `audio44`, `audio16` and `frames = min(len16 // 160, (len44 - 1) // 441 + 1)`; outputs are `router`,
-   `kit` and `kit_vel` at 50 fps over 61 GM keys (27..87). `router >= 0.5` (orchestral) skips the window.
+   the final window slid back so the whole recording is covered. Each window is resampled to 44.1 kHz
+   and 16 kHz and runs the model with `audio44`, `audio16` and
+   `frames = min(len16 // 160, (len44 - 1) // 441 + 1)`; outputs are `router` plus `kit`/`kit_vel`
+   and `drum`/`vel` at 50 fps over 61 GM keys (27..87). `router < 0.5` uses the drum-kit head;
+   `router >= 0.5` uses the averaged orchestral `drum`/`vel` head instead of skipping the window.
 4. `pickDrumModelHits` peak-picks each key (local maximum in ±3 frames, activation ≥
    `0.5 / sensitivity` clamped to 0.15–0.95), maps GM keys to VeloKit pads (`gmDrumToPad`: 35/36 kick;
    37–40 snare; 42/44 closed hat; 46 open hat; 41/43 floor tom; 45/47 mid tom; 48/50 high tom; 49/57
    crash left; 52/55 crash right; 51/53/59 ride; other GM keys ignored) and non-maximum-suppresses
    per pad so keys like 38 and 40 collapse into one hit. Velocity = `0.3 + 0.7 × kit_vel`.
 5. Hits are clipped to each window's kept region, merged across seams with a per-pad strength NMS at
-   `minGapSec`, and tempo is estimated from the hit pulse train (10 ms bins, harmonic autocorrelation
-   68–186 BPM, parabolic refinement) unless the user supplied BPM. Phase-aligned grid snapping runs
-   only when `stepsPerBeat > 0`; it is off by default.
+   `minGapSec`, and closed/open hi-hat hits within 35 ms collapse to the stronger one
+   (`collapseHiHatConflicts`). Tempo is estimated from the hit pulse train (10 ms bins, harmonic
+   autocorrelation 68–186 BPM, parabolic refinement) unless the user supplied BPM. Phase-aligned
+   grid snapping runs only when `stepsPerBeat > 0`; it is off by default.
 6. Result: `engine: "model"`, `analyzedSec` = full song duration, `hopSize: 20` (ms). The worker
    reports progress per window. If the ORT module, model fetch or session fails, the worker falls
    through to the WASM detector and then the TypeScript mirror below.

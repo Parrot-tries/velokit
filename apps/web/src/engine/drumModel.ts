@@ -217,6 +217,28 @@ export function pickDrumModelHits(
 }
 
 /**
+ * A hi-hat pedal cannot be open and closed at the same instant. The model can
+ * fire both keys a frame or two apart on the same stroke, which would chart two
+ * simultaneous hat notes; keep only the stronger one inside the window.
+ */
+export function collapseHiHatConflicts<T extends { timeSec: number; pad: DrumPadId; strength: number }>(
+  hits: readonly T[],
+  windowSec = 0.035,
+): T[] {
+  const closed = hits.filter((hit) => hit.pad === "hihat_closed");
+  const open = hits.filter((hit) => hit.pad === "hihat_open");
+  if (closed.length === 0 || open.length === 0) return hits.slice();
+  const dropped = new Set<T>();
+  for (const a of closed) {
+    for (const b of open) {
+      if (Math.abs(a.timeSec - b.timeSec) > windowSec) continue;
+      dropped.add(b.strength >= a.strength ? a : b);
+    }
+  }
+  return dropped.size === 0 ? hits.slice() : hits.filter((hit) => !dropped.has(hit));
+}
+
+/**
  * Estimates a practice tempo from detected hits using a 10 ms onset-strength
  * pulse train and harmonic autocorrelation in the 70..185 BPM range. Returns
  * null when there are too few hits to say anything useful.

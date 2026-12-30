@@ -4,6 +4,26 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.2] - 2026-12-30
+
+Long-song reliability and speed for the drum-model auto-chart.
+
+### Fixed
+
+- **Auto-chart no longer dies on 4–5 minute songs.** The model worker used to resample the whole
+  song into full-length 44.1 kHz and 16 kHz copies before windowing. On a 278 s track those extra
+  buffers pushed the desktop renderer over its memory ceiling and the window closed mid-analysis.
+  Each 28 s window is now resampled from the source samples on demand, so memory stays flat.
+- **Faster inference in the desktop app.** The worker uses the threaded ONNX Runtime WASM build
+  (up to 4 threads) when the page is cross-origin isolated; plain browser origins stay on one
+  thread. A 278 s song now finishes with the Dettato model in about 3.5–4 minutes on this machine
+  instead of failing, and shorter tracks are proportionally quicker.
+- **Orchestral route no longer discards hits.** When the router prefers the orchestral experts
+  (`router >= 0.5`), the worker now reads the averaged `drum` / `vel` outputs instead of skipping
+  the window and falling back to the spectral-flux detector at the end.
+- **No double hi-hat notes.** If the model fires closed and open hi-hat keys within 35 ms of each
+  other on the same stroke, only the stronger one is kept.
+
 ## [1.6.1] - 2026-12-30
 
 Fixes for songs imported with an older VeloKit build, where re-importing a link kept showing the

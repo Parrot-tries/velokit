@@ -6,6 +6,7 @@ import {
   DRUM_MODEL_DEFAULT_THRESHOLD,
   DRUM_MODEL_FPS,
   DRUM_MODEL_KEY_COUNT,
+  collapseHiHatConflicts,
   estimateTempoFromHits,
   pickDrumModelHits,
   resampleAudio,
@@ -624,10 +625,16 @@ async function loadDrumModel(): Promise<DrumModel | null> {
         /* webpackIgnore: true */ /* turbopackIgnore: true */ ORT_MODULE_URL
       )) as Partial<OrtModule>;
       if (typeof ort.Tensor !== "function" || !ort.InferenceSession || !ort.env?.wasm) return null;
-      // Single-threaded WASM runs inside this worker and does not need
-      // SharedArrayBuffer or cross-origin isolation.
+      // The desktop shell serves cross-origin isolated pages, so the threaded
+      // WASM build can use several cores inside this worker. Plain browser
+      // origins without COOP/COEP fall back to one thread.
       ort.env.wasm.wasmPaths = ORT_WASM_BASE;
-      ort.env.wasm.numThreads = 1;
+      const cores =
+        typeof navigator === "object" && Number.isFinite(navigator.hardwareConcurrency)
+          ? navigator.hardwareConcurrency
+          : 1;
+      const isolated = typeof crossOriginIsolated === "boolean" && crossOriginIsolated;
+      ort.env.wasm.numThreads = isolated ? Math.max(1, Math.min(4, cores)) : 1;
       ort.env.wasm.proxy = false;
       ort.env.logLevel = "error";
       const response = await fetch(MODEL_URL);
@@ -713,9 +720,7 @@ async function runModelAnalysis(
   const durationSec = totalSamples / inRate;
   if (!(durationSec > 0.05) || !(inRate > 0)) return null;
 
-  onProgress(0.05, "Resampling audio for the drum model");
-  const audio44 = resampleAudio(request.samples, inRate, DRUM_MODEL_44K_RATE);
-  const audio16 = resampleAudio(request.samples, inRate, DRUM_MODEL_16K_RATE);
+  onProgress(0.05, "Preparing audio for the drum model");
   const threshold = Math.min(
     0.95,
     Math.max(0.15, DRUM_MODEL_DEFAULT_THRESHOLD / request.sensitivity),
@@ -730,24 +735,16 @@ async function runModelAnalysis(
       0.1 + (0.8 * index) / windows.length,
       `Transcribing window ${index + 1} of ${windows.length}`,
     );
-    const start44 = Math.max(
-      0,
-      Math.min(audio44.length - 1, Math.round(window.winStart * DRUM_MODEL_44K_RATE)),
-    );
-    const end44 = Math.max(
-      start44 + 1,
-      Math.min(audio44.length, Math.round(window.winEnd * DRUM_MODEL_44K_RATE)),
-    );
-    const start16 = Math.max(
-      0,
-      Math.min(audio16.length - 1, Math.round(window.winStart * DRUM_MODEL_16K_RATE)),
-    );
-    const end16 = Math.max(
-      start16 + 1,
-      Math.min(audio16.length, Math.round(window.winEnd * DRUM_MODEL_16K_RATE)),
-    );
-    const seg44 = audio44.slice(start44, end44);
-    const seg16 = audio16.slice(start16, end16);
+    // Resample only this window from the source samples. Keeping two full-song
+    // resampled copies (44.1 kHz + 16 kHz) exhausted the renderer on 4-5 minute
+    // songs; per-window copies stay a few megabytes.
+    const startSource = Math.max(0, Math.floor(window.winStart * inRate));
+    const endSource = Math.min(totalSamples, Math.ceil(window.winEnd * inRate));
+    if (endSource - startSource < Math.max(16, Math.floor(inRate * 0.05))) continue;
+    const segStartSec = startSource / inRate;
+    const sourceWindow = request.samples.subarray(startSource, endSource);
+    const seg44 = resampleAudio(sourceWindow, inRate, DRUM_MODEL_44K_RATE);
+    const seg16 = resampleAudio(sourceWindow, inRate, DRUM_MODEL_16K_RATE);
     const frames = Math.min(
       Math.floor(seg16.length / 160),
       Math.floor((seg44.length - 1) / 441) + 1,
@@ -759,15 +756,18 @@ async function runModelAnalysis(
       audio16: new model.ort.Tensor("float32", seg16, [1, seg16.length]),
       frames: new model.ort.Tensor("int64", BigInt64Array.from([BigInt(frames)]), []),
     };
-    const outputs = await model.session.run(feeds, ["router", "kit", "kit_vel"]);
+    const outputs = await model.session.run(feeds, ["router", "kit", "kit_vel", "drum", "vel"]);
     try {
       const router = Number(outputs.router?.data?.[0] ?? 0);
-      const kit = outputs.kit;
-      const kitVel = outputs.kit_vel;
-      // Router >= 0.5 means orchestral percussion; the kit head is not reliable there.
-      if (!kit || !kitVel || router >= 0.5) continue;
-      const probs = kit.data as Float32Array;
-      const vels = kitVel.data as Float32Array;
+      // Router >= 0.5 means orchestral percussion. The graph exposes the
+      // averaged expert outputs as `drum` / `vel`; use those instead of
+      // discarding the window and falling back to the flux detector.
+      const orchestral = router >= 0.5;
+      const probsTensor = orchestral ? outputs.drum : outputs.kit;
+      const velsTensor = orchestral ? outputs.vel : outputs.kit_vel;
+      if (!probsTensor || !velsTensor) continue;
+      const probs = probsTensor.data as Float32Array;
+      const vels = velsTensor.data as Float32Array;
       const resultFrames = Math.min(
         frames,
         Math.floor(probs.length / DRUM_MODEL_KEY_COUNT),
@@ -779,7 +779,7 @@ async function runModelAnalysis(
         minGapSec: request.minGapSec,
       });
       for (const hit of localHits) {
-        const timeSec = window.winStart + hit.timeSec;
+        const timeSec = segStartSec + hit.timeSec;
         const inFinalTail = window.winEnd >= durationSec - 1e-6;
         if (timeSec < window.keepStart - 1e-6) continue;
         if (inFinalTail ? timeSec > window.keepEnd + 1e-6 : timeSec >= window.keepEnd - 1e-6) {
@@ -794,10 +794,12 @@ async function runModelAnalysis(
       outputs.router?.dispose?.();
       outputs.kit?.dispose?.();
       outputs.kit_vel?.dispose?.();
+      outputs.drum?.dispose?.();
+      outputs.vel?.dispose?.();
     }
   }
 
-  let onsets = suppressAcrossWindows(collected, request.minGapSec);
+  let onsets = collapseHiHatConflicts(suppressAcrossWindows(collected, request.minGapSec));
   const estimatedBpm =
     request.bpm > 0
       ? request.bpm

@@ -3,6 +3,7 @@ import {
   DRUM_MODEL_FPS,
   DRUM_MODEL_KEY_COUNT,
   DRUM_MODEL_KEY_OFFSET,
+  collapseHiHatConflicts,
   estimateTempoFromHits,
   gmDrumToPad,
   pickDrumModelHits,
@@ -148,6 +149,30 @@ describe("pickDrumModelHits", () => {
     setKey(maps, 8, 36, 0.35, 0.4);
     expect(pickDrumModelHits(maps.probs, maps.vels, 40, { threshold: 0.5 })).toHaveLength(0);
     expect(pickDrumModelHits(maps.probs, maps.vels, 40, { threshold: 0.3 })).toHaveLength(1);
+  });
+});
+
+describe("collapseHiHatConflicts", () => {
+  const hit = (timeSec: number, pad: "hihat_closed" | "hihat_open" | "kick", strength: number) => ({
+    timeSec,
+    pad,
+    strength,
+    velocity: 0.8,
+  });
+
+  it("keeps the stronger hat when open and closed fire together", () => {
+    const hits = [hit(1.0, "hihat_closed", 0.7), hit(1.02, "hihat_open", 0.9), hit(1.5, "kick", 0.8)];
+    expect(collapseHiHatConflicts(hits).map((h) => `${h.timeSec}:${h.pad}`)).toEqual([
+      "1.02:hihat_open",
+      "1.5:kick",
+    ]);
+    const reversed = [hit(1.0, "hihat_closed", 0.95), hit(1.02, "hihat_open", 0.8)];
+    expect(collapseHiHatConflicts(reversed).map((h) => h.pad)).toEqual(["hihat_closed"]);
+  });
+
+  it("leaves distinct hat strokes and other pads alone", () => {
+    const hits = [hit(1.0, "hihat_closed", 0.8), hit(1.08, "hihat_open", 0.8), hit(1.0, "kick", 0.6)];
+    expect(collapseHiHatConflicts(hits)).toHaveLength(3);
   });
 });
 
