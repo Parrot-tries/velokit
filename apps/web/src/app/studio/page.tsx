@@ -34,7 +34,11 @@ import {
 } from "@/components/ChartTimelineEditor";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { VeloKitStorage } from "@/engine/Storage";
-import { mergeOnsetsIntoChart } from "@/engine/autoChartPost";
+import {
+  hasModelAutoChart,
+  markModelAutoChart,
+  mergeOnsetsIntoChart,
+} from "@/engine/autoChartPost";
 import { loadChartAudio, saveChartAudio } from "@/engine/audioLibrary";
 import type { VeloKitDesktopBridge } from "@/types/velokit-desktop";
 import type {
@@ -842,6 +846,9 @@ function ChartStudio() {
             } else {
               chartRef.current = merged.chart;
               setChart(merged.chart);
+              if (data.result.engine === "model") {
+                markModelAutoChart(window.localStorage, merged.chart.id);
+              }
               const skippedNote =
                 merged.skipped > 0
                   ? ` ${merged.skipped} hit${merged.skipped === 1 ? "" : "s"} skipped on the same pad within ${Math.round(MIN_SAME_PAD_GAP_SEC * 1000)} ms.`
@@ -933,48 +940,56 @@ function ChartStudio() {
       const videoId = extractYouTubeVideoId(rawUrl);
       const chartId = videoId ? `yt-${videoId}` : null;
 
-      // 1. Saved chart for this video: open it from local storage, no network at all.
+      // 1. Saved chart for this video: open it from local storage, no network at
+      // all — unless it was written by the old spectral-flux detector. Those
+      // charts are rebuilt with the drum model from the cached audio instead.
+      let staleSaved: VeloKitChart | null = null;
       if (chartId) {
         const saved = storage.getCustomCharts().find((item) => item.id === chartId);
         if (saved) {
           const normalised = normalizeChart(saved);
-          setYoutubeStatus("Already downloaded earlier. Opening the saved chart…");
-          pendingAutoApplyRef.current = false;
-          resetAnalysis();
-          monoRef.current = null;
-          setAudioInfo(null);
-          chartRef.current = normalised;
-          setChart(normalised);
-          setIsSaved(true);
-          const stored = await loadChartAudio(chartId);
-          if (stored) {
-            try {
-              const decoded = await decodeLocalAudio(stored.blob, stored.name);
-              if (chartRef.current.id === chartId) {
-                monoRef.current = decoded.mono;
-                setAudioInfo(decoded.audio);
+          if (hasModelAutoChart(window.localStorage, chartId)) {
+            setYoutubeStatus("Already downloaded earlier. Opening the saved chart…");
+            pendingAutoApplyRef.current = false;
+            resetAnalysis();
+            monoRef.current = null;
+            setAudioInfo(null);
+            chartRef.current = normalised;
+            setChart(normalised);
+            setIsSaved(true);
+            const stored = await loadChartAudio(chartId);
+            if (stored) {
+              try {
+                const decoded = await decodeLocalAudio(stored.blob, stored.name);
+                if (chartRef.current.id === chartId) {
+                  monoRef.current = decoded.mono;
+                  setAudioInfo(decoded.audio);
+                }
+                setMessage({
+                  tone: "success",
+                  text: `“${normalised.title}” is already downloaded. Reopened the saved chart (${normalised.notes.length} notes) with its cached audio — nothing was fetched again.`,
+                });
+              } catch (decodeError) {
+                setMessage({
+                  tone: "info",
+                  text: `“${normalised.title}” was already imported. Reopened the saved chart, but the cached audio could not be decoded (${errorMessage(decodeError)}).`,
+                });
               }
-              setMessage({
-                tone: "success",
-                text: `“${normalised.title}” is already downloaded. Reopened the saved chart (${normalised.notes.length} notes) with its cached audio — nothing was fetched again.`,
-              });
-            } catch (decodeError) {
+            } else {
               setMessage({
                 tone: "info",
-                text: `“${normalised.title}” was already imported. Reopened the saved chart, but the cached audio could not be decoded (${errorMessage(decodeError)}).`,
+                text: `“${normalised.title}” was already imported. Reopened the saved chart (${normalised.notes.length} notes); the audio cache entry is missing, so press Import & chart again to fetch the audio once.`,
               });
             }
-          } else {
-            setMessage({
-              tone: "info",
-              text: `“${normalised.title}” was already imported. Reopened the saved chart (${normalised.notes.length} notes); the audio cache entry is missing, so press Import & chart again to fetch the audio once.`,
-            });
+            return;
           }
-          return;
+          staleSaved = normalised;
+          setYoutubeStatus("Saved chart came from the old detector. Re-transcribing with the drum model…");
         }
       }
 
-      // 2. Cached audio without a saved chart: reuse the cache, skip yt-dlp entirely.
+      // 2. Cached audio: reuse the cache and skip yt-dlp entirely. Charts saved by
+      // the old detector keep their title/artist but are re-transcribed from scratch.
       let reusedCache = false;
       let audioBlob: Blob | null = null;
       let audioName = "";
@@ -987,8 +1002,8 @@ function ChartStudio() {
           reusedCache = true;
           audioBlob = stored.blob;
           audioName = stored.name;
-          sourceTitle = stored.name.replace(/\.[a-z0-9]{2,5}$/i, "");
-          sourceArtist = "YouTube";
+          sourceTitle = staleSaved ? staleSaved.title : stored.name.replace(/\.[a-z0-9]{2,5}$/i, "");
+          sourceArtist = staleSaved ? staleSaved.artist : "YouTube";
         }
       }
 
@@ -1018,12 +1033,12 @@ function ChartStudio() {
       );
       const { audio, mono } = await decodeLocalAudio(audioBlob, audioName);
       const durationSec = Math.round(audio.durationSec * 1000) / 1000;
-      const base = chartRef.current;
+      const base = staleSaved ?? chartRef.current;
       const candidate: VeloKitChart = {
         ...base,
         id: `yt-${resolvedVideoId || Date.now().toString(36)}`,
-        title: (sourceTitle || audioName).slice(0, 160),
-        artist: (sourceArtist || "YouTube").slice(0, 160),
+        title: (staleSaved ? base.title : sourceTitle || audioName).slice(0, 160),
+        artist: (staleSaved ? base.artist : sourceArtist || "YouTube").slice(0, 160),
         license: "YouTube import for personal practice",
         audio: {
           mode: "local",
@@ -1047,11 +1062,13 @@ function ChartStudio() {
       }
       setMessage({
         tone: "info",
-        text: reusedCache
-          ? `Reusing cached audio for “${sourceTitle || audioName}” (${durationSec.toFixed(1)} s) — no download needed. Running auto-chart…`
-          : `Imported “${sourceTitle}” from YouTube: ${durationSec.toFixed(1)} s, ${audio.sampleRate} Hz. Audio cached on this machine for Play. Running auto-chart…`,
+        text: staleSaved
+          ? `Rebuilding “${candidate.title}” with the drum model from the cached audio (${durationSec.toFixed(1)} s) — no download needed. Running auto-chart…`
+          : reusedCache
+            ? `Reusing cached audio for “${sourceTitle || audioName}” (${durationSec.toFixed(1)} s) — no download needed. Running auto-chart…`
+            : `Imported “${sourceTitle}” from YouTube: ${durationSec.toFixed(1)} s, ${audio.sampleRate} Hz. Audio cached on this machine for Play. Running auto-chart…`,
       });
-      setYoutubeStatus("Detecting onsets in the auto-chart worker…");
+      setYoutubeStatus("Transcribing drums in the auto-chart worker…");
       startAnalysis({ mono, sampleRate: audio.sampleRate, durationSec: audio.durationSec }, true);
     } catch (error) {
       pendingAutoApplyRef.current = false;
@@ -1120,6 +1137,9 @@ function ChartStudio() {
       }
       chartRef.current = merged.chart;
       setChart(merged.chart);
+      if (result.engine === "model" && mode === "replace") {
+        markModelAutoChart(window.localStorage, merged.chart.id);
+      }
       setMessage({
         tone: "success",
         text: `${mode === "replace" ? "Replaced the chart with" : "Added"} ${merged.added} hit${merged.added === 1 ? "" : "s"}${

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { cloneStarterGroove, type VeloKitChart } from "@velokit/chart-schema";
 import {
   estimateGridPhase,
+  hasModelAutoChart,
+  markModelAutoChart,
   mergeOnsetsIntoChart,
   phaseQuantizeOnsets,
   type TypedOnsetLike,
@@ -130,5 +132,32 @@ describe("mergeOnsetsIntoChart", () => {
     expect(result.error).toBeNull();
     expect(result.added).toBe(0);
     expect(result.chart?.notes).toHaveLength(0);
+  });
+});
+
+describe("model auto-chart markers", () => {
+  it("marks model-transcribed charts per chart id and treats legacy charts as unmarked", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+    };
+    expect(hasModelAutoChart(storage, "yt-hTWKbfoikeg")).toBe(false);
+    markModelAutoChart(storage, "yt-hTWKbfoikeg");
+    expect(hasModelAutoChart(storage, "yt-hTWKbfoikeg")).toBe(true);
+    expect(hasModelAutoChart(storage, "yt-other")).toBe(false);
+  });
+
+  it("survives storage failures without throwing", () => {
+    const broken = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+    };
+    expect(() => markModelAutoChart(broken, "yt-x")).not.toThrow();
+    expect(hasModelAutoChart(broken, "yt-x")).toBe(false);
   });
 });

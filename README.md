@@ -11,7 +11,7 @@ grooves, or paste a YouTube link in the desktop app to fetch its audio on your m
 run the auto-chart worker. A timestamped Song map breaks every chart into parts with per-drum step
 grids so you can see exactly what plays when.
 
-- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.6.0)
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.6.1)
 - **Windows installer:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe>
 - **Portable exe:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Portable.exe>
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
@@ -19,8 +19,9 @@ grids so you can see exactly what plays when.
 ## Install VeloKit for Windows
 
 The desktop app is a 64-bit Windows 10/11 build that wraps the built web client in an Electron
-window, serves it from `127.0.0.1` (so cross-origin isolation and the WASM DSP work without browser
-flags) and bundles `yt-dlp.exe` for YouTube audio import.
+window, serves it from `127.0.0.1` on a stable port range starting at `47321` (so
+cross-origin isolation, the WASM DSP and saved browser data keep working across launches without
+browser flags) and bundles `yt-dlp.exe` for YouTube audio import.
 
 ### Installer (recommended)
 

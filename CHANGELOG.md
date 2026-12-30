@@ -4,6 +4,28 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.1] - 2026-12-30
+
+Fixes for songs imported with an older VeloKit build, where re-importing a link kept showing the
+old spectral-flux chart and saved charts/audio did not survive an app restart.
+
+### Fixed
+
+- **Stale auto-chart reuse.** Studio now marks charts that were transcribed by the Dettato model
+  (`velokit:auto-chart-model:<chartId>` in `localStorage`). Importing a link whose saved chart has
+  no model marker no longer reopens the old flux notes: the cached audio is decoded and
+  re-transcribed with the drum model, keeping the saved title, artist and the chart id, then saved
+  over the old chart. Manually applying model hits with **Replace notes with hits** also sets the
+  marker, and manual edits to a model chart are preserved on later imports.
+- **Saved data lost between desktop launches.** The Electron shell picked a random free localhost
+  port on every launch, and browsers scope `localStorage` and IndexedDB per origin including the
+  port. Saved charts and cached audio therefore lived under a different origin each run. The
+  desktop server now prefers a stable port range starting at `47321` (24 attempts) and only falls
+  back to an ephemeral port when the whole range is busy.
+- **No silent re-open of old notes.** Importing a legacy saved link now shows
+  “Rebuilding … with the drum model from the cached audio” (or downloads the audio once if the
+  cache entry is missing) instead of claiming the old chart is current.
+
 ## [1.6.0] - 2026-12-30
 
 Auto-chart now hears real drum parts in real songs instead of guessing from coarse spectral bands.

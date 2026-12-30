@@ -75,17 +75,37 @@ function isLocalOrigin(rawUrl) {
   }
 }
 
-function getFreePort() {
+function probePort(port) {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
     probe.unref();
     probe.on("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
+    probe.listen(port, "127.0.0.1", () => {
       const address = probe.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      probe.close(() => (port ? resolve(port) : reject(new Error("Could not reserve a local port"))));
+      const boundPort = typeof address === "object" && address ? address.port : 0;
+      probe.close(() =>
+        boundPort ? resolve(boundPort) : reject(new Error("Could not reserve a local port")),
+      );
     });
   });
+}
+
+// Browsers key localStorage and IndexedDB by origin, port included. Starting on
+// a fresh random port every launch would hide saved charts and the audio cache
+// from the next launch, so try a stable range first and fall back to any free
+// port only when every preferred port is taken.
+const PREFERRED_SERVER_PORT = 47321;
+const STABLE_PORT_ATTEMPTS = 24;
+
+async function getStableServerPort() {
+  for (let offset = 0; offset < STABLE_PORT_ATTEMPTS; offset += 1) {
+    try {
+      return await probePort(PREFERRED_SERVER_PORT + offset);
+    } catch {
+      // Port in use; try the next one in the stable range.
+    }
+  }
+  return probePort(0);
 }
 
 function rememberServerLog(chunk) {
@@ -127,7 +147,7 @@ async function startLocalServer() {
     );
   }
 
-  serverPort = await getFreePort();
+  serverPort = await getStableServerPort();
   const url = `http://127.0.0.1:${serverPort}`;
   serverChild = spawn(process.execPath, [serverScript], {
     cwd: path.dirname(serverScript),

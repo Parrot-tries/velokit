@@ -88,6 +88,36 @@ export function phaseQuantizeOnsets<T extends OnsetLike>(
   );
 }
 
+const MODEL_MARKER_PREFIX = "velokit:auto-chart-model:";
+
+/**
+ * Records that a saved chart's notes came from the Dettato drum model. The
+ * Studio import path checks this marker so charts saved by the old
+ * spectral-flux detector are re-transcribed from the cached audio instead of
+ * being reopened with stale, inaccurate notes.
+ */
+export function markModelAutoChart(
+  storage: { setItem(key: string, value: string): void },
+  chartId: string,
+): void {
+  try {
+    storage.setItem(`${MODEL_MARKER_PREFIX}${chartId}`, "1");
+  } catch {
+    // Private browsing or a full quota must not break auto-chart application.
+  }
+}
+
+export function hasModelAutoChart(
+  storage: { getItem(key: string): string | null },
+  chartId: string,
+): boolean {
+  try {
+    return storage.getItem(`${MODEL_MARKER_PREFIX}${chartId}`) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export interface MergeOnsetsResult {
   chart: VeloKitChart | null;
   added: number;

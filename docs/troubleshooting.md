@@ -161,6 +161,11 @@ or missing hits. Adjust the controls and rerun:
   only affects timing when Grid snap is on.
 - **Long recordings:** the whole song is transcribed in 24 s kept windows with 2 s context, up to the
   10-minute Studio limit. Longer songs take roughly 5–15 s in the browser warm.
+- **A saved link still shows the old chart:** charts saved by builds up to v1.6.0 came from the
+  spectral-flux detector and have no model marker. Importing or pasting that link again in v1.6.1+
+  rebuilds the chart from cached audio with the drum model automatically. If you edited the old
+  chart by hand, export it first or press **Run auto-chart** and **Replace notes with hits** after
+  loading the audio.
 - **Analysis fails instantly:** make sure local audio is loaded (Run auto-chart stays disabled until a
   file is decoded). If a Content-Security-Policy blocks `worker-src`, the worker cannot start and an
   inline error appears instead.
@@ -189,7 +194,10 @@ chart lines up as before. Keep the audio file next to the `.velokit.json` export
 ## Saved charts disappeared
 
 - Storage is per browser profile and per origin (`http://localhost:3000` vs `http://127.0.0.1:3000` vs
-  your deployed host each have separate `localStorage`).
+  your deployed host each have separate `localStorage`; ports count too). VeloKit desktop builds
+  from v1.6.1 onward start the local server on a stable port range from `47321`, so saved charts and
+  cached audio resolve after a restart. Builds up to v1.6.0 used a random port every launch, so data
+  saved there was effectively per-session and is not migrated automatically.
 - Private/incognito windows and browsers with strict site-data clearing can discard `localStorage`
   when the session ends.
 - VeloKit caps custom charts at 100, history at 100 sessions and calibration samples at 100. Old history

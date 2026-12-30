@@ -437,6 +437,15 @@ between runs so the model stays warm in memory.
 6. Result: `engine: "model"`, `analyzedSec` = full song duration, `hopSize: 20` (ms). The worker
    reports progress per window. If the ORT module, model fetch or session fails, the worker falls
    through to the WASM detector and then the TypeScript mirror below.
+7. Saved-chart marker: when model hits are applied (`markModelAutoChart`), localStorage records
+   `velokit:auto-chart-model:<chartId> = 1`. On a Studio link import, a saved chart with that
+   marker reopens from cache as before; a saved chart without it (created by the old flux
+   detector) is rebuilt from the cached audio with the model, keeping title/artist and chart id,
+   then saved over the old entry. Manual edits stay because re-import preserves marked charts.
+8. Desktop origin stability: `apps/desktop/main.cjs` probes a fixed range from port 47321 and
+   uses the first free port, falling back to an ephemeral port only if the range is busy. This
+   keeps localStorage and IndexedDB (which are keyed by origin, port included) readable on the
+   next launch.
 
 ### 10.2 Fallback detectors
 
