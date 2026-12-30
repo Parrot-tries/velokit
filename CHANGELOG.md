@@ -4,6 +4,46 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-30
+
+Auto-chart now hears real drum parts in real songs instead of guessing from coarse spectral bands.
+The old detector got pad labels wrong almost every time and snapped hits onto a fixed grid; the new
+pipeline transcribes the full song with a trained drum-kit model.
+
+### Added
+
+- **Dettato drum-kit model in the auto-chart worker.** `apps/web/public/models/dettato-drums.onnx`
+  (47.6 MB, Apache-2.0, KobiMusic / Nathan Mills, ONNX export by fpp-ableton) runs locally through
+  ONNX Runtime Web 1.31.1 (`apps/web/public/ort/`, staged by `scripts/copy-ort.mjs`). No audio leaves
+  the machine.
+- **`apps/web/src/engine/drumModel.ts`.** Band-limited polyphase windowed-sinc resampler (48 kHz →
+  44.1 kHz + 16 kHz), GM-drum-key → VeloKit pad mapping, per-key peak picking with per-pad
+  non-maximum suppression, and hit-based tempo estimation.
+- **Full-song transcription.** The worker transcribes 24 s kept windows with 2 s context on both
+  sides, reports per-window progress, and reuses one worker between runs so the model stays warm.
+- **`src/__tests__/drumModel.test.ts`** (9 tests) covering GM mapping, resampling, anti-aliasing,
+  peak picking / NMS and tempo estimation.
+
+### Changed
+
+- Auto-chart output now includes **open hi-hat, crash left / right and ride** in addition to kick,
+  snare, closed hi-hat and three toms. Velocity comes from the model's `kit_vel` head.
+- **Grid snap is off by default** (`No snapping (raw onsets)`); when enabled, snapping is applied
+  once with phase alignment from the estimated or entered tempo.
+- Studio no longer caps analysis at the first 180 seconds. The decoded mono buffer is copied before
+  being transferred to the worker so playback audio stays intact.
+- Studio copy, README, architecture notes and troubleshooting describe the model path and the
+  fallback detectors.
+
+### Fixed
+
+- **Pad accuracy** on synthetic mixes jumps from 0–1% to ~90% (Dettato) on the ground-truth
+  benchmark, with recall around 90–95% for kick, snare and hi-hat and 2–6 ms mean timing error on
+  the 50 fps grid.
+- **Double quantization** removed: the worker no longer re-quantizes hits that the Rust WASM
+  detector already snapped.
+- **Mid-song drift and missed bars** no longer get forced onto a fixed 16th grid by default.
+
 ## [1.5.0] - 2026-12-29
 
 A clarity pass that makes VeloKit read like a guided instrument instead of a studio console:

@@ -407,12 +407,41 @@ plus a trailing tail, and the result is validated against the Chart v1 contract.
 codes (`MidiError` / `MidiImportError`) such as `TRUNCATED`, `INVALID_VLQ`, `TEMPO_RANGE`,
 `NO_PERCUSSION`, `TOO_MANY_NOTES`. Imported charts are saved to local storage as custom charts.
 
-## 10. Experimental auto-chart pipeline
+## 10. Auto-chart pipeline
 
 The worker (`apps/web/src/workers/autoChart.worker.ts`) accepts `{ type: "analyze", requestId,
-samples, sampleRate, bpm, stepsPerBeat, sensitivity, minGapSec }`. It first tries to load
-`/wasm/velokit_dsp.js` and call `detect_onsets_json`. If the WASM package is missing or returns an error
-envelope, it runs the pure-TypeScript FFT mirror:
+samples, sampleRate, bpm, stepsPerBeat, sensitivity, minGapSec }`. The Studio reuses one worker
+between runs so the model stays warm in memory.
+
+### 10.1 Dettato drum model (primary)
+
+1. The worker dynamically imports `/ort/ort.wasm.bundle.min.mjs` (ONNX Runtime Web 1.31.1,
+   single-threaded WASM, no SharedArrayBuffer needed), fetches `/models/dettato-drums.onnx`
+   (47.6 MB, Apache-2.0) and creates one `InferenceSession`.
+2. `resampleAudio` (`apps/web/src/engine/drumModel.ts`) band-limits and resamples the decoded mono
+   buffer to 44.1 kHz and 16 kHz with a 24-tap polyphase windowed-sinc filter (cutoff follows the
+   lower Nyquist so 48→16 kHz does not alias the 7.8–20 kHz band the model reads).
+3. The song is split into windows: up to 28 s long, kept region 24 s with 2 s context on each side,
+   the final window slid back so the whole recording is covered. Each window runs the model with
+   `audio44`, `audio16` and `frames = min(len16 // 160, (len44 - 1) // 441 + 1)`; outputs are `router`,
+   `kit` and `kit_vel` at 50 fps over 61 GM keys (27..87). `router >= 0.5` (orchestral) skips the window.
+4. `pickDrumModelHits` peak-picks each key (local maximum in ±3 frames, activation ≥
+   `0.5 / sensitivity` clamped to 0.15–0.95), maps GM keys to VeloKit pads (`gmDrumToPad`: 35/36 kick;
+   37–40 snare; 42/44 closed hat; 46 open hat; 41/43 floor tom; 45/47 mid tom; 48/50 high tom; 49/57
+   crash left; 52/55 crash right; 51/53/59 ride; other GM keys ignored) and non-maximum-suppresses
+   per pad so keys like 38 and 40 collapse into one hit. Velocity = `0.3 + 0.7 × kit_vel`.
+5. Hits are clipped to each window's kept region, merged across seams with a per-pad strength NMS at
+   `minGapSec`, and tempo is estimated from the hit pulse train (10 ms bins, harmonic autocorrelation
+   68–186 BPM, parabolic refinement) unless the user supplied BPM. Phase-aligned grid snapping runs
+   only when `stepsPerBeat > 0`; it is off by default.
+6. Result: `engine: "model"`, `analyzedSec` = full song duration, `hopSize: 20` (ms). The worker
+   reports progress per window. If the ORT module, model fetch or session fails, the worker falls
+   through to the WASM detector and then the TypeScript mirror below.
+
+### 10.2 Fallback detectors
+
+The worker tries `/wasm/velokit_dsp.js` and calls `detect_onsets_json`. If the WASM package is missing
+or returns an error envelope, it runs the pure-TypeScript FFT mirror:
 
 1. Frame size 1024 (2048 if sample rate ≥ 64 kHz), hop = frame/4, Hann window.
 2. Radix-2 FFT per frame; magnitude spectrum.
@@ -438,15 +467,17 @@ envelope, it runs the pure-TypeScript FFT mirror:
 10. Optional quantization to `stepsPerBeat` grid slots (`0` disables), keeping the strongest onset per
     `(slot, pad)`.
 
-The worker posts bounded progress updates and finishes with `{ type: "result", result }` where
-`result.experimental === true` and `result.warning` carries the explicit approximate-transcription
-notice. `/studio` caps input at the first 180 s, decodes files locally with `OfflineAudioContext`
-(48 kHz working rate for analysis), extracts up to 90 waveform peaks per second (capped at 4096
-buckets) for the timeline strip, shows the warning before and after running, and
-requires the user to apply hits explicitly. On apply, notes are clamped to the chart duration,
-same-pad collisions within 12 ms are skipped, and the result goes through `validateChart`. The Rust
-and TypeScript detectors share the warning text, frame/hop rules, bands and classification weights,
-and the Rust tests pin synthetic-hit detection behaviour.
+The Rust fallback applies its own phase quantization when `stepsPerBeat > 0`; the worker no longer
+quantizes WASM output a second time. The worker posts bounded progress updates and finishes with
+`{ type: "result", result }` where `result.experimental === true` and `result.warning` carries the
+explicit approximate-transcription notice. `/studio` decodes files locally with `OfflineAudioContext`
+(48 kHz working rate for analysis), sends the full decoded mono buffer (no 180 s cap), extracts up to
+90 waveform peaks per second (capped at 4096 buckets) for the timeline strip, shows the warning
+before and after running, and requires the user to apply hits explicitly. On apply, notes are clamped
+to the chart duration, same-pad collisions within 12 ms are skipped, and the result goes through
+`validateChart`. The Rust and TypeScript fallback detectors share frame/hop rules, bands and
+classification weights, and the Rust tests pin synthetic-hit detection behaviour. `drumModel.test.ts`
+pins resampling, GM mapping, NMS and tempo estimation.
 
 ## 11. Rendering the timeline (`ChartTimelineEditor.tsx`)
 
@@ -518,8 +549,10 @@ The crate forbids `unwrap()` on parsing paths, compiles clean under
 - Web MIDI is not exposed by Firefox and depends on version/permission in Safari.
 - `SharedArrayBuffer` telemetry requires COOP/COEP (`VELOKIT_ENABLE_SAB=1`); the default deployment
   runs on the MessagePort fallback.
-- The auto-chart detector is intentionally simple. Dense mixes, cymbal wash and stereo cancellation in
-  the mono mixdown reduce accuracy; cymbals beyond closed hi-hat are never inferred.
+- Auto-chart accuracy depends on a mono mixdown: stereo-only percussion and phase-cancelled mono
+  content can vanish. The Dettato model folds GM keys into 10 VeloKit pads (crash left/right share
+  one cymbal class) and can miss ghost notes, double-trigger dense hi-hats or split drum hits. The
+  spectral-flux fallbacks are much rougher and are only used when the model files cannot load.
 - Local audio buffers are not persisted; saved charts that reference local files ask for the file
   again on reload.
 - Clock drift is estimated from `performance.now()` vs. `currentTime` over a four-second window and is

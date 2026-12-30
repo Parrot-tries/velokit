@@ -11,7 +11,7 @@ grooves, or paste a YouTube link in the desktop app to fetch its audio on your m
 run the auto-chart worker. A timestamped Song map breaks every chart into parts with per-drum step
 grids so you can see exactly what plays when.
 
-- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.5.0)
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.6.0)
 - **Windows installer:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe>
 - **Portable exe:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Portable.exe>
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
@@ -36,9 +36,10 @@ flags) and bundles `yt-dlp.exe` for YouTube audio import.
 5. Go to **Studio**, paste a public `youtube.com/watch?v=…` or `youtu.be/…` link and press
    **Paste & chart** (or press **Import & chart** after typing the link). VeloKit downloads the best
    audio track with yt-dlp (videos up to 15 minutes and 120 MB), decodes it locally, caches it in
-   IndexedDB for Play and runs the auto-chart worker, placing the detected hits on the timeline and
-   saving the chart. Review the hits, fix pad labels, then press **Open in Play**. Pasting the same
-   link again reopens the saved chart and cached audio without downloading anything.
+   IndexedDB for Play and runs the auto-chart worker (the Dettato drum-kit model over the full song),
+   placing the detected hits on the timeline and saving the chart. Review the hits, fix pad labels,
+   then press **Open in Play**. Pasting the same link again reopens the saved chart and cached audio
+   without downloading anything.
 6. In Play, a fresh start plays a four-beat count-in before the first note and audio. Strum view
    (the default) puts every hit on one wide, timestamped lane and a **Coach** bar above it always
    says what to press next. Press **Space** (or tap the lane) to start; press it again as each named
@@ -110,17 +111,21 @@ traced server contains real files instead of pnpm junctions and can be copied in
 - **Local-first.** Settings, calibrations, custom charts and practice history persist in versioned
   `localStorage` validated by Zod, and imported audio is cached in IndexedDB (up to 160 MB per chart)
   so Studio and Play can preload it on the same machine. Nothing leaves your machine.
-- **A real Rust crate.** `crates/velokit-dsp` validates charts, parses Standard MIDI files and runs an
-  experimental spectral-flux onset detector with a broadband percussion gate (tonal-only tracks yield
-  few or no hits), compiled natively for tests and to WebAssembly for the browser via `serde`,
-  `serde_json` and `wasm-bindgen`. The TypeScript worker mirrors the same gate as a fallback.
+- **Learned drum transcription, locally.** The auto-chart worker runs the Dettato drum-kit model
+  (`apps/web/public/models/dettato-drums.onnx`, Apache-2.0, 61 GM drum keys at 50 fps) through ONNX
+  Runtime Web inside the Web Worker, in 28-second windows over the whole song. Hits map onto kick,
+  snare, closed/open hi-hat, three toms, crash left/right and ride. Grid snapping is **off** by
+  default so hits keep the recording's real timing. Raw onsets are never double-quantized.
+- **A real Rust crate.** `crates/velokit-dsp` validates charts, parses Standard MIDI files and keeps
+  an experimental spectral-flux onset detector with a broadband percussion gate as a fallback,
+  compiled natively for tests and to WebAssembly for the browser via `serde`, `serde_json` and
+  `wasm-bindgen`. The TypeScript worker mirrors the same gate as a second fallback.
 - **Windows desktop app.** `apps/desktop` is an Electron shell that starts the traced Next.js server
   on a free localhost port, grants only MIDI permissions to that local origin and exposes a single
   `importYouTube(url)` bridge. The main process validates the link, runs the bundled `yt-dlp.exe` in
   a temp folder, checks the download size and duration, and hands the page an ArrayBuffer plus
-  metadata. Recognition remains an approximate first pass with review on the timeline; the full song
-  does not get analysed beyond the first 180 seconds, and the import only works for videos the
-  network will serve without sign-in.
+  metadata. The full song is transcribed; review the hits on the timeline, and note the import only
+  works for videos the network will serve without sign-in.
 
 ## Quick start
 
@@ -149,7 +154,10 @@ pnpm --filter web exec playwright install chromium   # once, for e2e
 pnpm build && pnpm --filter web exec playwright test # Playwright smoke, playback, beginner, studio worker
 ```
 
-Optional WASM build (used by the auto-chart worker; otherwise a pure-TypeScript mirror runs):
+Auto-chart assets are committed under `apps/web/public/models/` (Dettato drum model + Apache-2.0
+licence and notice) and `apps/web/public/ort/` (ONNX Runtime Web WASM, staged by
+`apps/web/scripts/copy-ort.mjs` on `predev`/`prebuild`). The ONNX model runs first; optional WASM
+build supplies the fallback detector:
 
 ```bash
 pnpm wasm:build                     # wasm-pack build + copy into apps/web/public/wasm
@@ -157,8 +165,8 @@ pnpm wasm:build                     # wasm-pack build + copy into apps/web/publi
 
 Without `wasm-pack`, the same `pkg/` output can be produced with `cargo` + `wasm-bindgen-cli` (see
 [Troubleshooting](docs/troubleshooting.md#auto-chart-says-it-is-using-the-typescript-fallback)).
-The Playwright studio spec accepts either `Engine Rust WASM` or `Engine TS fallback`, so the e2e
-suite passes whether or not the package has been built.
+The Playwright studio spec accepts `Dettato drum model`, `Rust WASM detector` or
+`pure-TypeScript fallback detector`, so the e2e suite passes even if the model files are missing.
 
 Cross-origin isolation for SharedArrayBuffer telemetry is opt-in:
 
@@ -264,12 +272,16 @@ AudioWorklet, Canvas and Web Animations fall back gracefully where features are 
   Versilian Studios (CC0 1.0). The sound files were converted from 16-bit 48 kHz stereo WAV to
   192 kbps MP3 for VeloKit; the Re: TUNES credit and CC BY 4.0 attribution are shown in Play.
   Metronome clicks and the fallback `DrumSynth` kit are generated at runtime.
+- Drum transcription model: `apps/web/public/models/dettato-drums.onnx` is the ONNX export of the
+  Dettato drum-kit model by KobiMusic / Nathan Mills, exported by fpp-ableton, licensed
+  **Apache-2.0** (see `dettato-drums.LICENSE` and `dettato-drums.NOTICE.md` next to the model).
+  ONNX Runtime Web (`apps/web/public/ort/`) is MIT-licensed by Microsoft.
 - `yt-dlp` is fetched from its official GitHub releases into `apps/desktop/bin` for packaging and is
   distributed under the Unlicense; it is not stored in this repository.
 - Local audio you load stays on your machine: in memory for `audio.url` charts fetched with CORS, and
   in IndexedDB for files and YouTube imports you add in Studio/Play. Desktop YouTube imports use
   yt-dlp on your own machine for videos the network will serve you; respect creators' rights and
   the platform's terms when choosing what to import.
-- The experimental auto-chart feature is an approximate transcription aid, not a source separator;
-  phase-aligned grid snapping improves timing placement but mislabeled pads and missed ghost notes
-  remain expected. Always review and edit hits before practice.
+- Auto-chart is a transcription aid, not a source separator: the Dettato model can still miss ghost
+  notes, double-trigger dense hi-hats or confuse crash left/right (both come from one cymbal class).
+  Review and edit hits before practice. Grid snapping is optional and off by default.

@@ -1,5 +1,16 @@
 import type { DrumPadId } from "@velokit/chart-schema";
 import { phaseQuantizeOnsets } from "@/engine/autoChartPost";
+import {
+  DRUM_MODEL_16K_RATE,
+  DRUM_MODEL_44K_RATE,
+  DRUM_MODEL_DEFAULT_THRESHOLD,
+  DRUM_MODEL_FPS,
+  DRUM_MODEL_KEY_COUNT,
+  estimateTempoFromHits,
+  pickDrumModelHits,
+  resampleAudio,
+  type DrumModelHit,
+} from "@/engine/drumModel";
 
 export interface AutoChartRequest {
   type: "analyze";
@@ -22,7 +33,7 @@ export interface AutoChartOnset {
 }
 
 export interface AutoChartResult {
-  engine: "wasm" | "fallback";
+  engine: "model" | "wasm" | "fallback";
   experimental: true;
   warning: string;
   onsets: AutoChartOnset[];
@@ -46,6 +57,14 @@ interface WorkerScope {
 const workerScope = self as unknown as WorkerScope;
 const EXPERIMENTAL_WARNING =
   "Experimental approximate transcription: onset timing is quantized to the FFT hop grid and pad guesses use five coarse spectral bands. Review and edit every hit before practice.";
+const MODEL_WARNING =
+  "Dettato drum model (Apache-2.0, trained on real recordings): hit times come from 50 fps neural activations and pads are folded from 61 General MIDI drum keys. Expect occasional ghost notes, double-triggered hats or cymbal bleed; review and edit before saving.";
+const MODEL_URL = "/models/dettato-drums.onnx";
+const ORT_MODULE_URL = "/ort/ort.wasm.bundle.min.mjs";
+const ORT_WASM_BASE = "/ort/";
+const MODEL_WINDOW_SEC = 28;
+const MODEL_CONTEXT_SEC = 2;
+const MODEL_FPS = DRUM_MODEL_FPS;
 
 // Mirrors the Rust onset detector's percussion gate constants.
 const MIN_ATTACK_FLATNESS = 0.06;
@@ -562,6 +581,244 @@ function runFallbackAnalysis(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Dettato drum-kit ONNX model (Apache-2.0, runs locally through ONNX Runtime Web)
+// ---------------------------------------------------------------------------
+
+interface OrtTensor {
+  data: Float32Array | BigInt64Array | Int32Array;
+  dims: readonly number[];
+  dispose?: () => void;
+}
+
+interface OrtSession {
+  run(
+    feeds: Record<string, unknown>,
+    fetches: string[],
+  ): Promise<Record<string, OrtTensor | undefined>>;
+}
+
+interface OrtModule {
+  env: {
+    wasm: { wasmPaths?: string; numThreads?: number; proxy?: boolean };
+    logLevel?: string;
+  };
+  Tensor: new (type: string, data: Float32Array | BigInt64Array, dims: readonly number[]) => unknown;
+  InferenceSession: {
+    create(model: Uint8Array, options?: Record<string, unknown>): Promise<OrtSession>;
+  };
+}
+
+interface DrumModel {
+  ort: OrtModule;
+  session: OrtSession;
+}
+
+let drumModelPromise: Promise<DrumModel | null> | null = null;
+
+async function loadDrumModel(): Promise<DrumModel | null> {
+  if (drumModelPromise) return drumModelPromise;
+  drumModelPromise = (async () => {
+    try {
+      const ort = (await import(
+        /* webpackIgnore: true */ /* turbopackIgnore: true */ ORT_MODULE_URL
+      )) as Partial<OrtModule>;
+      if (typeof ort.Tensor !== "function" || !ort.InferenceSession || !ort.env?.wasm) return null;
+      // Single-threaded WASM runs inside this worker and does not need
+      // SharedArrayBuffer or cross-origin isolation.
+      ort.env.wasm.wasmPaths = ORT_WASM_BASE;
+      ort.env.wasm.numThreads = 1;
+      ort.env.wasm.proxy = false;
+      ort.env.logLevel = "error";
+      const response = await fetch(MODEL_URL);
+      if (!response.ok) return null;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.length < 1_000_000) return null;
+      const session = await (ort as OrtModule).InferenceSession.create(bytes, {
+        executionProviders: ["wasm"],
+        graphOptimizationLevel: "all",
+      });
+      return { ort: ort as OrtModule, session };
+    } catch {
+      return null;
+    }
+  })();
+  return drumModelPromise;
+}
+
+interface ModelWindow {
+  winStart: number;
+  winEnd: number;
+  keepStart: number;
+  keepEnd: number;
+}
+
+function buildModelWindows(durationSec: number): ModelWindow[] {
+  const windows: ModelWindow[] = [];
+  let covered = 0;
+  const windowSec = MODEL_WINDOW_SEC;
+  let guard = 0;
+  while (covered < durationSec - 1e-3 && guard < 512) {
+    guard += 1;
+    let winStart = Math.max(0, covered - MODEL_CONTEXT_SEC);
+    const isFinal = winStart + windowSec >= durationSec;
+    const winEnd = isFinal ? durationSec : winStart + windowSec;
+    // A sliver of a final window has too little context. Slide it back and
+    // keep only the not-yet-covered tail.
+    if (isFinal && winEnd - winStart < 8 && covered > 0) {
+      winStart = Math.max(0, durationSec - windowSec);
+    }
+    let keepEnd = isFinal ? durationSec : winEnd - MODEL_CONTEXT_SEC;
+    if (keepEnd <= covered + 1e-6) break;
+    if (isFinal && keepEnd - covered > 0) keepEnd = Math.min(keepEnd, durationSec);
+    if (winEnd - winStart <= 0.05) break;
+    windows.push({ winStart, winEnd, keepStart: covered, keepEnd });
+    covered = keepEnd;
+  }
+  return windows;
+}
+
+function suppressAcrossWindows(
+  hits: readonly DrumModelHit[],
+  minGapSec: number,
+): DrumModelHit[] {
+  const minGap = Math.max(0.01, minGapSec);
+  const byPad = new Map<string, DrumModelHit[]>();
+  for (const hit of hits) {
+    const list = byPad.get(hit.pad);
+    if (list) list.push(hit);
+    else byPad.set(hit.pad, [hit]);
+  }
+  const kept: DrumModelHit[] = [];
+  for (const list of byPad.values()) {
+    list.sort((a, b) => b.strength - a.strength || a.timeSec - b.timeSec);
+    const accepted: DrumModelHit[] = [];
+    for (const hit of list) {
+      if (accepted.some((other) => Math.abs(other.timeSec - hit.timeSec) < minGap)) continue;
+      accepted.push(hit);
+    }
+    kept.push(...accepted);
+  }
+  kept.sort((a, b) => a.timeSec - b.timeSec || a.pad.localeCompare(b.pad));
+  return kept;
+}
+
+async function runModelAnalysis(
+  request: AutoChartRequest,
+  model: DrumModel,
+  onProgress: (progress: number, stage: string) => void,
+): Promise<AutoChartResult | null> {
+  const inRate = request.sampleRate;
+  const totalSamples = request.samples.length;
+  const durationSec = totalSamples / inRate;
+  if (!(durationSec > 0.05) || !(inRate > 0)) return null;
+
+  onProgress(0.05, "Resampling audio for the drum model");
+  const audio44 = resampleAudio(request.samples, inRate, DRUM_MODEL_44K_RATE);
+  const audio16 = resampleAudio(request.samples, inRate, DRUM_MODEL_16K_RATE);
+  const threshold = Math.min(
+    0.95,
+    Math.max(0.15, DRUM_MODEL_DEFAULT_THRESHOLD / request.sensitivity),
+  );
+  const windows = buildModelWindows(durationSec);
+  if (windows.length === 0) return null;
+
+  const collected: DrumModelHit[] = [];
+  for (let index = 0; index < windows.length; index += 1) {
+    const window = windows[index]!;
+    onProgress(
+      0.1 + (0.8 * index) / windows.length,
+      `Transcribing window ${index + 1} of ${windows.length}`,
+    );
+    const start44 = Math.max(
+      0,
+      Math.min(audio44.length - 1, Math.round(window.winStart * DRUM_MODEL_44K_RATE)),
+    );
+    const end44 = Math.max(
+      start44 + 1,
+      Math.min(audio44.length, Math.round(window.winEnd * DRUM_MODEL_44K_RATE)),
+    );
+    const start16 = Math.max(
+      0,
+      Math.min(audio16.length - 1, Math.round(window.winStart * DRUM_MODEL_16K_RATE)),
+    );
+    const end16 = Math.max(
+      start16 + 1,
+      Math.min(audio16.length, Math.round(window.winEnd * DRUM_MODEL_16K_RATE)),
+    );
+    const seg44 = audio44.slice(start44, end44);
+    const seg16 = audio16.slice(start16, end16);
+    const frames = Math.min(
+      Math.floor(seg16.length / 160),
+      Math.floor((seg44.length - 1) / 441) + 1,
+    );
+    if (frames < 1) continue;
+
+    const feeds = {
+      audio44: new model.ort.Tensor("float32", seg44, [1, seg44.length]),
+      audio16: new model.ort.Tensor("float32", seg16, [1, seg16.length]),
+      frames: new model.ort.Tensor("int64", BigInt64Array.from([BigInt(frames)]), []),
+    };
+    const outputs = await model.session.run(feeds, ["router", "kit", "kit_vel"]);
+    try {
+      const router = Number(outputs.router?.data?.[0] ?? 0);
+      const kit = outputs.kit;
+      const kitVel = outputs.kit_vel;
+      // Router >= 0.5 means orchestral percussion; the kit head is not reliable there.
+      if (!kit || !kitVel || router >= 0.5) continue;
+      const probs = kit.data as Float32Array;
+      const vels = kitVel.data as Float32Array;
+      const resultFrames = Math.min(
+        frames,
+        Math.floor(probs.length / DRUM_MODEL_KEY_COUNT),
+        Math.floor(vels.length / DRUM_MODEL_KEY_COUNT),
+      );
+      if (resultFrames < 1) continue;
+      const localHits = pickDrumModelHits(probs, vels, resultFrames, {
+        threshold,
+        minGapSec: request.minGapSec,
+      });
+      for (const hit of localHits) {
+        const timeSec = window.winStart + hit.timeSec;
+        const inFinalTail = window.winEnd >= durationSec - 1e-6;
+        if (timeSec < window.keepStart - 1e-6) continue;
+        if (inFinalTail ? timeSec > window.keepEnd + 1e-6 : timeSec >= window.keepEnd - 1e-6) {
+          continue;
+        }
+        collected.push({
+          ...hit,
+          timeSec: Math.round(Math.min(durationSec, Math.max(0, timeSec)) * 10_000) / 10_000,
+        });
+      }
+    } finally {
+      outputs.router?.dispose?.();
+      outputs.kit?.dispose?.();
+      outputs.kit_vel?.dispose?.();
+    }
+  }
+
+  let onsets = suppressAcrossWindows(collected, request.minGapSec);
+  const estimatedBpm =
+    request.bpm > 0
+      ? request.bpm
+      : estimateTempoFromHits(onsets, durationSec);
+  if (estimatedBpm !== null && request.stepsPerBeat > 0) {
+    onsets = phaseQuantizeOnsets(onsets, estimatedBpm, request.stepsPerBeat, durationSec);
+  }
+  onProgress(0.98, "Analysis complete");
+  return {
+    engine: "model",
+    experimental: true,
+    warning: MODEL_WARNING,
+    onsets,
+    estimatedBpm,
+    analyzedSec: Math.round(durationSec * 100) / 100,
+    frameSize: 0,
+    hopSize: Math.round(1000 / MODEL_FPS),
+    sampleRate: inRate,
+  };
+}
+
 async function handleAnalyze(request: AutoChartRequest): Promise<void> {
   const post = (response: AutoChartWorkerResponse): void => workerScope.postMessage(response);
   try {
@@ -579,20 +836,26 @@ async function handleAnalyze(request: AutoChartRequest): Promise<void> {
         : 0.06,
     };
 
-    post({ type: "progress", requestId: request.requestId, progress: 0.01, stage: "Checking WASM module" });
+    post({ type: "progress", requestId: request.requestId, progress: 0.02, stage: "Loading drum model" });
+    const model = await loadDrumModel();
+    if (model) {
+      const modelResult = await runModelAnalysis(safeRequest, model, (progress, stage) => {
+        post({ type: "progress", requestId: request.requestId, progress, stage });
+      });
+      if (modelResult) {
+        post({ type: "result", requestId: request.requestId, result: modelResult });
+        return;
+      }
+    }
+
+    post({ type: "progress", requestId: request.requestId, progress: 0.05, stage: "Checking WASM module" });
     const wasm = await loadWasmModule();
     if (wasm) {
       post({ type: "progress", requestId: request.requestId, progress: 0.35, stage: "Running WASM detector" });
       const wasmResult = runWasmAnalysis(safeRequest, wasm);
       if (wasmResult) {
-        if (wasmResult.estimatedBpm !== null && safeRequest.stepsPerBeat > 0) {
-          wasmResult.onsets = phaseQuantizeOnsets(
-            wasmResult.onsets,
-            wasmResult.estimatedBpm,
-            safeRequest.stepsPerBeat,
-            wasmResult.analyzedSec,
-          );
-        }
+        // The Rust detector already applies phase quantization when
+        // stepsPerBeat > 0; quantizing again here would collapse real timing.
         post({ type: "result", requestId: request.requestId, result: wasmResult });
         return;
       }

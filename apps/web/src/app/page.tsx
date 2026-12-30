@@ -92,9 +92,9 @@ const ARCHITECTURE_HIGHLIGHTS = [
   },
   {
     number: "03",
-    title: "Rust DSP crate, WASM or pure-TS fallback",
+    title: "Learned drum transcription on-device, Rust DSP fallback",
     body:
-      "crates/velokit-dsp validates charts, parses Standard MIDI files and runs a spectral-flux onset detector behind serde + wasm-bindgen. When the WASM package has not been built, the auto-chart worker runs a pure-TypeScript FFT mirror automatically.",
+      "The auto-chart worker runs the Dettato drum-kit model (Apache-2.0) through ONNX Runtime Web in 28 s windows over the full song: kick, snare, hats, toms, crashes and ride at 50 fps, with raw timing kept by default. crates/velokit-dsp validates charts, parses MIDI and keeps a spectral-flux detector behind WASM and a pure-TypeScript mirror as fallbacks.",
   },
   {
     number: "04",
@@ -422,12 +422,13 @@ export default function LandingPage() {
                   </li>
                 </ul>
                 <p className="dl-note">
-                  Recognition is a best-effort estimate, not a studio transcription. The detector
-                  keeps sharp, noise-like drum attacks (tonal-only songs such as solo piano usually
-                  produce few or no hits), snaps onsets to a phase-aligned grid and labels pads from
-                  five frequency bands, so ghost notes, toms and cymbal bleed still need a pass on
-                  the timeline before you save. Timing during play uses pre-decoded audio and
-                  calibrated offsets, so no download or network delay touches a hit.
+                  Auto-chart runs the Dettato drum-kit model locally over the whole song and keeps
+                  raw 50 fps timing by default, so hits line up with the recording instead of a
+                  fixed grid. Pads are folded from 61 General MIDI drum keys into kick, snare,
+                  closed / open hi-hat, three toms, crash left / right and ride; ghost notes, very
+                  dense hi-hats and cymbal bleed can still need a pass on the timeline. Timing
+                  during play uses pre-decoded audio and calibrated offsets, so no download or
+                  network delay touches a hit.
                 </p>
               </div>
             </div>

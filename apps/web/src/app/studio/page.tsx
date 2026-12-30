@@ -73,7 +73,6 @@ interface DetailsDraft {
 
 const MAX_AUDIO_BYTES = 200 * 1024 * 1024;
 const MAX_AUDIO_SECONDS = 600;
-const MAX_ANALYZE_SECONDS = 180;
 const ANALYSIS_SAMPLE_RATE = 48_000;
 const MAX_PEAKS = 4096;
 const MIN_AUDIO_SECONDS = 0.5;
@@ -90,12 +89,20 @@ const STEPS_PER_BEAT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = 
 const MIN_GAP_OPTIONS = [0.04, 0.06, 0.09, 0.12] as const;
 
 const APPROXIMATE_TRANSCRIPTION_WARNING =
-  "Experimental approximate transcription: onsets come from a spectral-flux detector and pad guesses come from five coarse frequency bands. Expect missing ghost notes, mislabeled toms and cymbal bleed. Review and edit every hit on the timeline before you save or practice it.";
+  "Dettato drum model (Apache-2.0, trained on real recordings): hit times come from 50 fps neural activations and pads are folded from 61 General MIDI drum keys. Expect occasional ghost notes, double-triggered hats or cymbal bleed; review and edit before saving.";
+const FALLBACK_TRANSCRIPTION_WARNING =
+  "Fallback approximate transcription: onsets come from a spectral-flux detector and pad guesses come from five coarse frequency bands. Expect missing ghost notes, mislabeled toms and cymbal bleed. Review and edit every hit on the timeline before you save or practice it.";
+
+function engineLabel(engine: "model" | "wasm" | "fallback"): string {
+  if (engine === "model") return "Dettato drum model";
+  if (engine === "wasm") return "Rust WASM detector";
+  return "pure-TypeScript fallback detector";
+}
 
 const DESKTOP_RELEASES_URL = "https://github.com/Parrot-tries/velokit/releases/latest";
 
 const YOUTUBE_IMPORT_HINT =
-  "Paste a public YouTube video link. The desktop app fetches its audio on this machine with yt-dlp, decodes it locally, caches it for Play and runs the auto-chart worker. Recognition is a best-effort estimate, so review the hits before saving.";
+  "Paste a public YouTube video link. The desktop app fetches its audio on this machine with yt-dlp, decodes it locally, caches it for Play and runs the drum model over the full song. Review the hits before saving.";
 
 function sanitizeFileName(value: string, fallback: string): string {
   const cleaned = value
@@ -489,7 +496,7 @@ function ChartStudio() {
 
   // Auto-chart controls + state.
   const [acBpmText, setAcBpmText] = useState("0");
-  const [acSteps, setAcSteps] = useState(4);
+  const [acSteps, setAcSteps] = useState(0);
   const [acSensitivity, setAcSensitivity] = useState(1);
   const [acMinGap, setAcMinGap] = useState(0.06);
   const [analysisRunning, setAnalysisRunning] = useState(false);
@@ -788,8 +795,9 @@ function ChartStudio() {
       pendingAutoApplyRef.current = autoApply;
       setAnalysisError(null);
       const sampleRate = source.sampleRate;
-      const maxSamples = Math.min(source.mono.length, Math.floor(MAX_ANALYZE_SECONDS * sampleRate));
-      const slice = source.mono.slice(0, maxSamples);
+      // Copy so transferring the buffer to the worker does not detach the
+      // decoded audio kept for waveform display and playback.
+      const slice = source.mono.slice();
       const parsedBpm = Number(acBpmText);
       const bpm = acBpmText.trim() === "" || !Number.isFinite(parsedBpm) ? 0 : parsedBpm;
       requestIdRef.current += 1;
@@ -797,7 +805,8 @@ function ChartStudio() {
 
       let worker: Worker;
       try {
-        worker = new Worker(new URL("../../workers/autoChart.worker.ts", import.meta.url));
+        // Reuse the worker between runs so the ONNX model stays warm in memory.
+        worker = workerRef.current ?? new Worker(new URL("../../workers/autoChart.worker.ts", import.meta.url));
       } catch (error) {
         pendingAutoApplyRef.current = false;
         setAnalysisError(`The auto-chart worker could not start: ${errorMessage(error)}`);
@@ -807,7 +816,6 @@ function ChartStudio() {
       setAnalysisRunning(true);
       setAnalysisProgress(0.01);
       setAnalysisStage("Starting worker");
-      const durationSec = source.durationSec;
 
       worker.onmessage = (event: MessageEvent<AutoChartWorkerResponse>) => {
         const data = event.data;
@@ -822,12 +830,6 @@ function ChartStudio() {
           setAnalysisRunning(false);
           setAnalysisProgress(1);
           setAnalysisStage("Analysis complete");
-          worker.terminate();
-          if (workerRef.current === worker) workerRef.current = null;
-          const clipped =
-            durationSec > MAX_ANALYZE_SECONDS + 0.5
-              ? ` Only the first ${MAX_ANALYZE_SECONDS} s were analyzed.`
-              : "";
           let appliedSummary = "";
           if (pendingAutoApplyRef.current) {
             pendingAutoApplyRef.current = false;
@@ -861,9 +863,9 @@ function ChartStudio() {
             }
           }
           setAnalysisNote(
-            `Found ${data.result.onsets.length} candidate hit${data.result.onsets.length === 1 ? "" : "s"} using the ${
-              data.result.engine === "wasm" ? "Rust WASM detector" : "pure-TypeScript fallback detector"
-            }.${clipped}${appliedSummary}`,
+            `Found ${data.result.onsets.length} candidate hit${data.result.onsets.length === 1 ? "" : "s"} using the ${engineLabel(
+              data.result.engine,
+            )}.${appliedSummary}`,
           );
           return;
         }
@@ -1433,7 +1435,7 @@ function ChartStudio() {
             </div>
 
             <p className="ac-warning" role="note">
-              <strong>Approximate transcription only.</strong> {APPROXIMATE_TRANSCRIPTION_WARNING}
+              <strong>Local drum transcription.</strong> {APPROXIMATE_TRANSCRIPTION_WARNING}
             </p>
 
             <div className="ac-grid studio-form-grid">
@@ -1448,7 +1450,7 @@ function ChartStudio() {
                   onChange={(event) => setAcBpmText(event.target.value)}
                   aria-label="Auto-chart tempo, zero estimates from audio"
                 />
-                <span className="field-hint">0 estimates tempo from spectral flux.</span>
+                <span className="field-hint">0 estimates tempo from the detected hits.</span>
               </label>
               <label className="field">
                 <span className="control-label">Grid snap</span>
@@ -1542,7 +1544,7 @@ function ChartStudio() {
               <div className="field">
                 <div className="ac-stats">
                   <span>
-                    Engine <strong>{analysisResult.engine === "wasm" ? "Rust WASM" : "TS fallback"}</strong>
+                    Engine <strong>{engineLabel(analysisResult.engine)}</strong>
                   </span>
                   <span>
                     Hits <strong>{analysisResult.onsets.length}</strong>
@@ -1551,8 +1553,16 @@ function ChartStudio() {
                     Analyzed <strong>{analysisResult.analyzedSec.toFixed(1)} s</strong>
                   </span>
                   <span>
-                    FFT <strong>{analysisResult.frameSize}</strong> / hop{" "}
-                    <strong>{analysisResult.hopSize}</strong>
+                    {analysisResult.engine === "model" ? (
+                      <>
+                        Frames <strong>50 fps</strong> ({analysisResult.hopSize} ms)
+                      </>
+                    ) : (
+                      <>
+                        FFT <strong>{analysisResult.frameSize}</strong> / hop{" "}
+                        <strong>{analysisResult.hopSize}</strong>
+                      </>
+                    )}
                   </span>
                   <span>
                     Tempo est.{" "}
@@ -1564,7 +1574,11 @@ function ChartStudio() {
                   </span>
                 </div>
 
-                <p className="ac-warning">{analysisResult.warning}</p>
+                <p className="ac-warning">
+                  {analysisResult.engine === "model"
+                    ? analysisResult.warning
+                    : FALLBACK_TRANSCRIPTION_WARNING}
+                </p>
 
                 {previewOnsets.length > 0 ? (
                   <div className="wave-meta">
@@ -1609,17 +1623,18 @@ function ChartStudio() {
                   ) : null}
                 </div>
                 <p className="telemetry-note">
-                  Hits are assigned to kick, snare, closed hi-hat, or high / mid / floor toms from
-                  five coarse frequency bands. Cymbals other than closed hi-hat are never guessed —
-                  add crash and ride hits yourself.
+                  {analysisResult.engine === "model"
+                    ? "Hits are decoded from the Dettato drum-kit model: kick, snare, closed and open hi-hat, high / mid / floor toms, crash left / right and ride. Left and right crashes come from the same cymbal class, and toms are folded from GM tom keys. Grid snapping is off by default so hits keep the song's real timing."
+                    : "Fallback mode: hits are assigned to kick, snare, closed hi-hat, or high / mid / floor toms from five coarse frequency bands. Cymbals other than closed hi-hat are never guessed — add crash and ride hits yourself."}
                 </p>
               </div>
             ) : null}
 
             <p className="worklet-note">
-              The worker tries <code>/wasm/velokit_dsp.js</code> first (built from{" "}
-              <code>crates/velokit-dsp</code>) and otherwise runs the built-in TypeScript FFT
-              mirror. Analysis is capped at the first {MAX_ANALYZE_SECONDS} seconds.
+              The worker runs the Dettato drum model (<code>/models/dettato-drums.onnx</code> with
+              ONNX Runtime Web) locally in a Web Worker, in 28 s windows over the full song. If the
+              model assets are missing it falls back to <code>/wasm/velokit_dsp.js</code> (built
+              from <code>crates/velokit-dsp</code>) and then to the built-in TypeScript FFT mirror.
             </p>
           </section>
 

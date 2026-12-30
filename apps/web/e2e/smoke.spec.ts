@@ -85,7 +85,7 @@ test.describe("VeloKit smoke", () => {
     await expect(page.locator(".timeline-editor")).toBeVisible();
     await expect(page.locator(".tl-label-row")).toHaveCount(10);
     await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Untitled Groove");
-    await expect(page.locator(".ac-warning").first()).toContainText(/approximate transcription/i);
+    await expect(page.locator(".ac-warning").first()).toContainText(/drum model/i);
     const runButton = page.getByRole("button", { name: "Run auto-chart" });
     await expect(runButton).toBeDisabled();
 

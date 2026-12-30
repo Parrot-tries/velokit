@@ -1,6 +1,6 @@
 {
   "name": "web",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "description": "VeloKit web client — rhythm studio, chart editor and calibration tools.",
@@ -16,6 +16,7 @@
   "dependencies": {
     "@velokit/chart-schema": "workspace:*",
     "next": "16.5.3",
+    "onnxruntime-web": "1.31.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "3.25.76"

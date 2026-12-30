@@ -109,9 +109,15 @@ Note: COEP `require-corp` blocks cross-origin resources that do not send CORP/CO
 enable this flag when everything your deployment embeds supports it (and when a chart's `audio.url`
 points to a CORS-enabled origin).
 
-## Auto-chart says it is using the TypeScript fallback
+## Auto-chart says it is using the TypeScript or Rust fallback
 
-That is expected unless you built the WASM package:
+The primary engine is the Dettato drum model (`Engine: Dettato drum model`), which needs
+`/models/dettato-drums.onnx` and the ONNX Runtime Web files in `/ort/`. Check that both exist in
+`apps/web/public/` (the build step runs `apps/web/scripts/copy-ort.mjs` to stage `/ort/` from
+`node_modules/onnxruntime-web`). If the model or ORT cannot load, the worker reports
+`Rust WASM detector` (when `/wasm/velokit_dsp.js` is built) or `pure-TypeScript fallback detector`.
+
+To rebuild the optional Rust WASM fallback:
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -131,37 +137,37 @@ wasm-bindgen --target web --out-dir crates/velokit-dsp/pkg \
 node scripts/copy-wasm.mjs
 ```
 
-The worker tries `/wasm/velokit_dsp.js` first. If the package is missing (404), fails to initialise, or
-returns a `{ ok: false }` envelope, the worker runs the pure-TypeScript FFT mirror and reports
-`Engine: TS fallback`. Results are equivalent in shape; the warning `Experimental approximate
-transcription…` is always shown. If `wasm-pack` itself is unavailable on your machine, the fallback is
-fully functional — nothing else needs the WASM module.
+The fallback detectors are fully functional without the model — they just miss more hits and
+mislabel more pads.
 
 ## Auto-chart finds too few or too many hits
 
-It is an approximate detector: Hann STFT → log-magnitude spectral flux → adaptive peak pick →
-broadband percussion gate (rejects tonal notes such as piano or plucked strings) → normalized-band
-classification. Songs or sections without drums should produce few or no candidate hits. Adjust the
-controls and rerun:
+With the Dettato model, hits come from per-key peak picking on 50 fps activations, mapped onto ten
+VeloKit pads. Songs with dense cymbal wash, double-kick or quiet ghost notes can still produce extra
+or missing hits. Adjust the controls and rerun:
 
-- **Too few hits:** raise Sensitivity (0.25×–4×), lower the Minimum gap (40 ms), or set Grid snap to
-  "No snapping" to keep every raw onset. Very compressed or quiet mixes may need a louder source.
-- **Too many hits (noise / cymbal wash):** lower Sensitivity, raise Minimum gap to 90–120 ms, or set a
-  known Tempo so the output is quantized to a steady grid (duplicates inside a grid slot collapse to
-  the strongest hit).
-- **Wrong pads:** the classifier guesses only among kick, snare, closed hi-hat and three toms from five
-  coarse bands (30–160, 160–400, 400–2500, 2500–6000, 6000–16000 Hz). Crashes, ride and open hi-hat are
-  never guessed. Toms and snare are the usual confusions; fix them in the timeline inspector.
-- **Tempo estimate looks wrong:** tempo estimation runs only when Tempo is `0` and searches 60–180 BPM
-  with a soft prior around 118 BPM. Enter the tempo manually for half/double-time confusion. The
-  "Use … BPM" button applies the estimate to the chart without moving existing notes.
-- **Long recordings:** only the first 180 seconds are analyzed; the UI notes this in the result line.
+- **Too few hits:** raise Sensitivity above 1.00× (the activation threshold becomes `0.5 /
+  sensitivity`), lower the Minimum gap to 40 ms, or make sure Grid snap is "No snapping (raw onsets)".
+  Very compressed or quiet mixes may need a louder source.
+- **Too many hits (noise / cymbal wash):** lower Sensitivity below 1.00× or raise Minimum gap to
+  90–120 ms. Turning on a known Tempo with Grid snap collapses duplicates inside a grid slot.
+- **Wrong pads:** the model folds 61 GM drum keys into VeloKit pads. Snare 37–40 all land on snare,
+  crash-left and crash-right share one cymbal class, and tom keys are grouped by register, so
+  left/right and tom splits are the usual corrections to make in the timeline inspector.
+  Kick/snare swaps are rare but possible on heavily processed or lo-fi recordings.
+- **Tempo estimate looks wrong:** tempo is estimated from the detected hits (68–186 BPM harmonic
+  autocorrelation) only when Tempo is `0`. Enter the tempo manually for half/double-time confusion.
+  The "Use … BPM" button applies the estimate to the chart without moving existing notes. Tempo
+  only affects timing when Grid snap is on.
+- **Long recordings:** the whole song is transcribed in 24 s kept windows with 2 s context, up to the
+  10-minute Studio limit. Longer songs take roughly 5–15 s in the browser warm.
 - **Analysis fails instantly:** make sure local audio is loaded (Run auto-chart stays disabled until a
   file is decoded). If a Content-Security-Policy blocks `worker-src`, the worker cannot start and an
   inline error appears instead.
 
 The detector runs on a mono mixdown (average of the first two channels) at the decoded buffer's sample
-rate (48 kHz for Studio decodes). Stereo-only percussion or phase-cancelled mono content can vanish.
+rate (48 kHz for Studio decodes) and resamples internally to 44.1 kHz and 16 kHz. Stereo-only percussion
+or phase-cancelled mono content can vanish.
 
 ## Local audio or waveform peaks are missing after reload
 
@@ -174,8 +180,8 @@ chart lines up as before. Keep the audio file next to the `.velokit.json` export
 
 - Supported inputs depend on the browser's decoder; WAV, MP3, FLAC and OGG are accepted by the file
   pickers, and some browsers also decode M4A/AAC. Try a WAV/MP3 transcode if a format is rejected.
-- Files must be **under 200 MB** and **under 10 minutes** in Studio; auto-chart analyzes the first 180
-  seconds. The Play page rejects files above 200 MB.
+- Files must be **under 200 MB** and **under 10 minutes** in Studio; auto-chart analyzes the full
+  decoded song. The Play page rejects files above 200 MB.
 - Audio shorter than 0.5 seconds cannot form a Chart v1 duration and is rejected.
 - In Play, decoding works even while the AudioContext is still suspended; output simply starts on the
   next Play/tap gesture.
