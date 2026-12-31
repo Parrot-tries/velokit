@@ -1,9 +1,11 @@
 import {
   buildBeatGrid,
+  getBpmAtTime,
   type ChartNote,
   type DrumPadId,
   type VeloKitChart,
 } from "@velokit/chart-schema";
+import { buildCountInPlan } from "./countIn";
 import { DrumSynth } from "./DrumSynth";
 import { loadDrumSampleBank } from "./DrumKitSamples";
 import {
@@ -545,20 +547,22 @@ export class AudioEngine {
   private armCountIn(leadStart: number): number {
     const chart = this.chart;
     if (!chart || this.countInBeats <= 0 || !this.synth || !this.scheduleBus) return 0;
-    const bpm = clamp(chart.tempo.bpm, 20, 400);
     const total = this.countInBeats;
-    const beatSec = 60 / bpm / this.playbackRate;
-    const countInDuration = total * beatSec;
+    const plan = buildCountInPlan(chart.tempo, total, this.playbackRate);
     this.countInTotal = total;
-    this.countInBeatSec = beatSec;
-    this.countInEndCtx = leadStart + countInDuration;
+    this.countInBeatSec = plan.beatSec;
+    this.countInEndCtx = leadStart + plan.durationSec;
     this.countInActive = true;
     this.countInReportedRemaining = total;
-    for (let index = 0; index < total; index += 1) {
-      this.synth.triggerClick(leadStart + index * beatSec, index === 0, this.scheduleBus);
+    for (let index = 0; index < plan.clickOffsetsSec.length; index += 1) {
+      this.synth.triggerClick(
+        leadStart + (plan.clickOffsetsSec[index] ?? 0),
+        index === 0,
+        this.scheduleBus,
+      );
     }
     this.emit({ type: "countin", active: true, beatsRemaining: total, beatsTotal: total });
-    return countInDuration;
+    return plan.durationSec;
   }
 
   private finishCountIn(notify: boolean): void {
@@ -1217,6 +1221,23 @@ function buildScheduledEvents(chart: VeloKitChart): ScheduledEvent[] {
     events.push({
       timeSec: beat.timeSec,
       kind: beat.isDownbeat ? "click-accent" : "click",
+    });
+  }
+  // When bar 1 starts after t = 0, the beat lattice also covers beat indices
+  // before bar 1 (pickup beats) inside the timeline. Keep the metronome on
+  // those beats so the pulse is continuous from the count-in to bar 1.
+  const originSec = Math.max(0, chart.tempo.originSec ?? 0);
+  const numerator = Math.max(1, Math.floor(chart.tempo.timeSignature[0]));
+  const initialBpm = getBpmAtTime(chart.tempo, originSec);
+  const songBeatSec = 60 / Math.max(1, initialBpm);
+  const firstPickupIndex = -Math.floor(originSec / songBeatSec + 1e-9);
+  for (let beatIndex = firstPickupIndex; beatIndex < 0; beatIndex += 1) {
+    const timeSec = originSec + beatIndex * songBeatSec;
+    if (timeSec < -1e-9 || timeSec >= chart.audio.durationSec) continue;
+    const isDownbeat = ((beatIndex % numerator) + numerator) % numerator === 0;
+    events.push({
+      timeSec: Math.max(0, timeSec),
+      kind: isDownbeat ? "click-accent" : "click",
     });
   }
   const guideNotes: ScheduledEvent[] = chart.notes.map((note: ChartNote) => ({

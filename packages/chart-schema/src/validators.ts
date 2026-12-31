@@ -221,14 +221,15 @@ export function getBpmAtTime(tempo: ChartTempo, timeSec: number): number {
 
 /** Converts a chart-timeline position (seconds) to quarter-note beats. */
 export function secondsToBeat(tempo: ChartTempo, timeSec: number): number {
-  const initialBpm = getBpmAtTime(tempo, 0);
-  if (timeSec <= 0) return (timeSec * initialBpm) / 60;
+  const origin = Math.max(0, tempo.originSec ?? 0);
+  const initialBpm = getBpmAtTime(tempo, origin);
+  if (timeSec <= origin) return ((timeSec - origin) * initialBpm) / 60;
 
-  let segmentTime = 0;
+  let segmentTime = origin;
   let segmentBeat = 0;
   let segmentBpm = initialBpm;
   for (const beat of tempo.beats) {
-    if (beat.timeSec <= 1e-9) continue;
+    if (beat.timeSec <= origin + 1e-9) continue;
     if (beat.timeSec > timeSec) break;
     segmentBeat += ((beat.timeSec - segmentTime) * segmentBpm) / 60;
     segmentTime = beat.timeSec;
@@ -239,14 +240,15 @@ export function secondsToBeat(tempo: ChartTempo, timeSec: number): number {
 
 /** Converts quarter-note beats to chart-timeline seconds across tempo changes. */
 export function beatToSeconds(tempo: ChartTempo, beatPosition: number): number {
-  const initialBpm = getBpmAtTime(tempo, 0);
-  if (beatPosition <= 0) return (beatPosition * 60) / initialBpm;
+  const origin = Math.max(0, tempo.originSec ?? 0);
+  const initialBpm = getBpmAtTime(tempo, origin);
+  if (beatPosition <= 0) return origin + (beatPosition * 60) / initialBpm;
 
-  let segmentTime = 0;
+  let segmentTime = origin;
   let segmentBeat = 0;
   let segmentBpm = initialBpm;
   for (const beat of tempo.beats) {
-    if (beat.timeSec <= 1e-9) continue;
+    if (beat.timeSec <= origin + 1e-9) continue;
     const markerBeat = segmentBeat + ((beat.timeSec - segmentTime) * segmentBpm) / 60;
     if (beatPosition <= markerBeat + 1e-12) {
       return segmentTime + ((beatPosition - segmentBeat) * 60) / segmentBpm;
@@ -358,10 +360,10 @@ export function buildTimelineGrid(
   return lines;
 }
 
-/** Zero-based bar index containing timeSec. */
+/** Zero-based bar index containing timeSec. Time before beat 0 stays in bar 0. */
 export function getBarIndexAtTime(tempo: ChartTempo, timeSec: number): number {
   const numerator = Math.max(1, Math.floor(tempo.timeSignature[0]));
-  return Math.floor(secondsToBeat(tempo, Math.max(0, timeSec)) / numerator);
+  return Math.max(0, Math.floor(secondsToBeat(tempo, Math.max(0, timeSec)) / numerator));
 }
 
 export function getBarBounds(

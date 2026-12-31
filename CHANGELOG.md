@@ -4,6 +4,32 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.4] - 2026-12-31
+
+Beat-grid alignment so imported songs click, count and line up with the recording instead of
+assuming the first beat sits at `t = 0`.
+
+### Fixed
+
+- **Grid phase ignored the recording.** Tempo estimation only stored one BPM and every grid
+  consumer assumed beat 1 started at `0:00`. Real songs start their first drum downbeat later
+  (often seconds into an intro) and the beat phase sits somewhere inside the first bar. The chart
+  tempo now has an optional `originSec` (validated by the schema, defaulting to `0` for existing
+  charts). `secondsToBeat`, `beatToSeconds`, `buildBeatGrid`, `buildTimelineGrid`,
+  `snapTimeToGrid` and `getBarIndexAtTime` all respect it, so Play bar lines, Studio grid lines and
+  snapping, count-in and metronome agree with the recording.
+- **Auto-chart estimates the real downbeat.** The drum-model worker now refines the tempo against
+  a weighted beat lattice (two-pass search to hundredths of a BPM) and picks the bar position with
+  the strongest kick/crash/snare evidence as `tempo.originSec`, instead of trusting autocorrelation
+  alone. The same downbeat is estimated for Rust-WASM and fallback detector results.
+- **Count-in clicks land on the song's beat lattice.** Instead of four fixed clicks starting at
+  nothing, the count-in counts down the last four beats before song time zero on the chart's own
+  grid. The in-song metronome also schedules pickup beats before bar 1 when `originSec` is later
+  than zero, so the pulse runs unbroken from the count-in into the intro and bar 1.
+- **Existing model charts re-align on load.** Saved auto-charts from v1.6.0–v1.6.3 have no
+  `originSec`; `Storage.load()` estimates it from their own notes and persists it once without
+  moving any timestamps.
+
 ## [1.6.3] - 2026-12-31
 
 Tempo fixes so imported songs play on the beat in Play, Strum view and Easy mode.

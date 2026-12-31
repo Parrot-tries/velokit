@@ -850,10 +850,12 @@ function ChartStudio() {
               // grid, count-in and metronome match the song instead of the
               // blank chart's 100 BPM template.
               const tempoRequested = Number(acBpmText);
-              const chartToApply =
-                (!acBpmText.trim() || !(tempoRequested > 0)) && data.result.estimatedBpm !== null
-                  ? withEstimatedTempo(merged.chart, data.result.estimatedBpm)
-                  : merged.chart;
+              const useEstimate = !acBpmText.trim() || !(tempoRequested > 0);
+              const chartToApply = withEstimatedTempo(
+                merged.chart,
+                useEstimate ? data.result.estimatedBpm : null,
+                data.result.gridOriginSec,
+              );
               chartRef.current = chartToApply;
               setChart(chartToApply);
               if (data.result.engine === "model") {
@@ -867,7 +869,11 @@ function ChartStudio() {
                 chartToApply.tempo.bpm !== merged.chart.tempo.bpm
                   ? ` Tempo set to ${chartToApply.tempo.bpm} BPM from the detected hits.`
                   : "";
-              appliedSummary = ` Placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote}${tempoNote}`;
+              const gridNote =
+                chartToApply.tempo.originSec !== merged.chart.tempo.originSec
+                  ? ` Beat grid aligned to the song's first downbeat at ${chartToApply.tempo.originSec?.toFixed(3)} s.`
+                  : "";
+              appliedSummary = ` Placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote}${tempoNote}${gridNote}`;
               let savedNote = "";
               try {
                 storage.saveCustomChart(chartToApply);
@@ -1150,11 +1156,14 @@ function ChartStudio() {
         return;
       }
       const tempoRequested = Number(acBpmText);
+      const useEstimate = !acBpmText.trim() || !(tempoRequested > 0);
       const chartToApply =
-        mode === "replace" &&
-        (!acBpmText.trim() || !(tempoRequested > 0)) &&
-        result.estimatedBpm !== null
-          ? withEstimatedTempo(merged.chart, result.estimatedBpm)
+        mode === "replace"
+          ? withEstimatedTempo(
+              merged.chart,
+              useEstimate ? result.estimatedBpm : null,
+              result.gridOriginSec,
+            )
           : merged.chart;
       chartRef.current = chartToApply;
       setChart(chartToApply);
@@ -1165,13 +1174,17 @@ function ChartStudio() {
         chartToApply.tempo.bpm !== merged.chart.tempo.bpm
           ? ` Tempo set to ${chartToApply.tempo.bpm} BPM from the detected hits.`
           : "";
+      const gridNote =
+        chartToApply.tempo.originSec !== merged.chart.tempo.originSec
+          ? ` Beat grid aligned to the song's first downbeat at ${chartToApply.tempo.originSec?.toFixed(3)} s.`
+          : "";
       setMessage({
         tone: "success",
         text: `${mode === "replace" ? "Replaced the chart with" : "Added"} ${merged.added} hit${merged.added === 1 ? "" : "s"}${
           merged.skipped > 0
             ? ` (${merged.skipped} skipped: same pad within ${Math.round(MIN_SAME_PAD_GAP_SEC * 1000)} ms)`
             : ""
-        }.${tempoNote} Review every hit on the timeline and fix pad labels before saving.`,
+        }.${tempoNote}${gridNote} Review every hit on the timeline and fix pad labels before saving.`,
       });
     },
     [acBpmText, analysisResult, chart],
@@ -1180,16 +1193,19 @@ function ChartStudio() {
   const handleUseEstimatedTempo = useCallback(() => {
     const estimated = analysisResult?.estimatedBpm;
     if (!estimated || !Number.isFinite(estimated)) return;
-    const bpm = Math.round(Math.min(MAX_BPM, Math.max(MIN_BPM, estimated)) * 10) / 10;
-    const validated = validateChart({ ...chart, tempo: { ...chart.tempo, bpm } });
-    if (!validated.valid || !validated.chart) {
-      setMessage({ tone: "error", text: validated.errors[0]?.message ?? "Tempo could not be applied." });
+    const next = withEstimatedTempo(chart, estimated, analysisResult?.gridOriginSec);
+    if (next === chart && Math.abs(chart.tempo.bpm - estimated) > 0.01) {
+      setMessage({ tone: "error", text: "Tempo could not be applied." });
       return;
     }
-    setChart(validated.chart);
+    setChart(next);
     setMessage({
       tone: "success",
-      text: `Chart tempo set to ${bpm} BPM from the estimated value. Re-snap notes with the grid as needed.`,
+      text: `Chart tempo set to ${next.tempo.bpm} BPM from the estimated value${
+        next.tempo.originSec !== undefined
+          ? ` with the beat grid starting at ${next.tempo.originSec.toFixed(3)} s`
+          : ""
+      }. Re-snap notes with the aligned grid as needed.`,
     });
   }, [analysisResult, chart]);
 

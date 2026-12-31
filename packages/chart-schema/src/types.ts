@@ -173,6 +173,12 @@ export interface ChartTempo {
   bpm: number;
   timeSignature: [number, number];
   beats: TempoChange[];
+  /**
+   * Chart-timeline time of beat 0 (bar 1, beat 1). Defaults to 0. Auto-charts
+   * set this so the beat grid, bar lines, count-in and metronome line up with
+   * the recording when its first beat is not at t = 0.
+   */
+  originSec?: number;
 }
 
 export type KitMapping = Record<DrumPadId, string>;

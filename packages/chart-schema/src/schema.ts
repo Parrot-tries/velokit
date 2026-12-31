@@ -57,6 +57,7 @@ export const ChartTempoSchema = z
       ]),
     ]),
     beats: z.array(TempoChangeSchema).max(4096),
+    originSec: finiteNumber.min(0).max(MAX_CHART_DURATION_SEC).optional(),
   })
   .strict();
 

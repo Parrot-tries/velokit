@@ -7,6 +7,7 @@ import {
   type DrumPadId,
   type VeloKitChart,
 } from "@velokit/chart-schema";
+import { estimateDownbeatOrigin } from "@/engine/drumModel";
 
 /**
  * Pure post-processing for auto-chart results. Kept out of the worker so the
@@ -179,18 +180,49 @@ export function mergeOnsetsIntoChart(
 
 /**
  * Adopts the auto-chart tempo estimate when the operator left the BPM field at
- * 0 ("estimate from the detected hits"). Without this the imported chart kept
- * the blank template's 100 BPM, so the Play beat grid, count-in and metronome
- * ran at the wrong tempo for every song. Returns the same chart when the
- * estimate is missing/invalid or already applied.
+ * 0 ("estimate from the detected hits") and, when supplied, anchors the beat
+ * grid to the first downbeat of the recording. Without this the imported chart
+ * kept the blank template's 100 BPM and a beat grid starting at t = 0, so
+ * Play's bar lines, count-in and metronome ran at the wrong tempo and phase
+ * for every song. Returns the same chart when nothing changes.
  */
 export function withEstimatedTempo(
   chart: VeloKitChart,
   estimatedBpm: number | null | undefined,
+  gridOriginSec?: number | null,
 ): VeloKitChart {
-  if (typeof estimatedBpm !== "number" || !Number.isFinite(estimatedBpm)) return chart;
-  const bpm = Math.round(Math.min(MAX_BPM, Math.max(MIN_BPM, estimatedBpm)) * 10) / 10;
-  if (Math.abs(bpm - chart.tempo.bpm) < 1e-9) return chart;
-  const validated = validateChart({ ...chart, tempo: { ...chart.tempo, bpm } });
+  let bpm = chart.tempo.bpm;
+  if (typeof estimatedBpm === "number" && Number.isFinite(estimatedBpm)) {
+    bpm = Math.round(Math.min(MAX_BPM, Math.max(MIN_BPM, estimatedBpm)) * 100) / 100;
+  }
+  let originSec = chart.tempo.originSec;
+  if (typeof gridOriginSec === "number" && Number.isFinite(gridOriginSec) && gridOriginSec >= 0) {
+    originSec = Math.round(gridOriginSec * 1000) / 1000;
+  }
+  const bpmChanged = Math.abs(bpm - chart.tempo.bpm) >= 1e-9;
+  const originChanged = originSec !== chart.tempo.originSec;
+  if (!bpmChanged && !originChanged) return chart;
+  const validated = validateChart({
+    ...chart,
+    tempo: {
+      ...chart.tempo,
+      bpm,
+      ...(originSec !== undefined ? { originSec } : {}),
+    },
+  });
+  return validated.valid && validated.chart ? validated.chart : chart;
+}
+
+/**
+ * Aligns an already-saved model chart's beat grid to its own notes when it
+ * predates `tempo.originSec`. The BPM and notes are left untouched; returns
+ * the same chart when an origin exists or there are too few notes to fit one.
+ */
+export function withGridOriginFromNotes(chart: VeloKitChart): VeloKitChart {
+  if (chart.tempo.originSec !== undefined || chart.notes.length < 8) return chart;
+  const raw = estimateDownbeatOrigin(chart.notes, chart.tempo.bpm);
+  if (!Number.isFinite(raw)) return chart;
+  const originSec = Math.round(raw * 1000) / 1000;
+  const validated = validateChart({ ...chart, tempo: { ...chart.tempo, originSec } });
   return validated.valid && validated.chart ? validated.chart : chart;
 }

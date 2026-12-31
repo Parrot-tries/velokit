@@ -10,6 +10,7 @@ import {
   type MidiMapping,
   type VeloKitChart,
 } from "@velokit/chart-schema";
+import { hasModelAutoChart, withGridOriginFromNotes } from "@/engine/autoChartPost";
 
 export const STORAGE_VERSION = 1;
 export const STORAGE_KEY = "velokit.state.v1";
@@ -360,7 +361,29 @@ export class VeloKitStorage {
   load(): StorageStateV1 {
     const currentRaw = this.backing.getItem(STORAGE_KEY);
     if (currentRaw !== null) {
-      return cloneState(migrateStoredState(parseJson(currentRaw)));
+      const state = cloneState(migrateStoredState(parseJson(currentRaw)));
+      // Saved model charts from before tempo.originSec existed get their beat
+      // grid aligned to their own notes once, so Play's bar lines and Easy-mode
+      // metronome stop assuming beat 1 is at t = 0.
+      let aligned = false;
+      for (let index = 0; index < state.customCharts.length; index += 1) {
+        const chart = state.customCharts[index];
+        if (!chart || chart.tempo.originSec !== undefined) continue;
+        if (!hasModelAutoChart(this.backing, chart.id)) continue;
+        const next = withGridOriginFromNotes(chart);
+        if (next !== chart) {
+          state.customCharts[index] = next;
+          aligned = true;
+        }
+      }
+      if (aligned) {
+        try {
+          this.persist(state);
+        } catch {
+          // A full or read-only store still gets the aligned chart for this read.
+        }
+      }
+      return state;
     }
 
     const legacyStateRaw = this.backing.getItem(LEGACY_STATE_KEY);

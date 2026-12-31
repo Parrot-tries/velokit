@@ -4,6 +4,8 @@ import {
   DRUM_MODEL_KEY_COUNT,
   DRUM_MODEL_KEY_OFFSET,
   collapseHiHatConflicts,
+  estimateDownbeatOrigin,
+  estimateDrumGrid,
   estimateTempoFromHits,
   gmDrumToPad,
   pickDrumModelHits,
@@ -189,5 +191,87 @@ describe("estimateTempoFromHits", () => {
   it("returns null for sparse input", () => {
     expect(estimateTempoFromHits([{ timeSec: 1, strength: 1 }], 10)).toBeNull();
     expect(estimateTempoFromHits([], 0)).toBeNull();
+  });
+});
+
+describe("estimateDrumGrid", () => {
+  type GridHit = {
+    timeSec: number;
+    pad:
+      | "kick"
+      | "snare"
+      | "hihat_closed"
+      | "hihat_open"
+      | "crash_left";
+    strength: number;
+  };
+
+  function groove(bpm: number, originSec: number, bars: number, startBar = 0): GridHit[] {
+    const beat = 60 / bpm;
+    const hits: GridHit[] = [];
+    for (let bar = startBar; bar < startBar + bars; bar += 1) {
+      const barStart = originSec + bar * 4 * beat;
+      hits.push({ timeSec: barStart, pad: "kick", strength: 0.95 });
+      hits.push({ timeSec: barStart, pad: "crash_left", strength: 0.8 });
+      hits.push({ timeSec: barStart + beat, pad: "snare", strength: 0.9 });
+      hits.push({ timeSec: barStart + 2 * beat, pad: "kick", strength: 0.9 });
+      hits.push({ timeSec: barStart + 3 * beat, pad: "snare", strength: 0.9 });
+      for (let eighth = 0; eighth < 8; eighth += 1) {
+        hits.push({
+          timeSec: barStart + (eighth * beat) / 2,
+          pad: "hihat_closed",
+          strength: 0.6,
+        });
+      }
+    }
+    return hits.sort((a, b) => a.timeSec - b.timeSec);
+  }
+
+  it("recovers the tempo and the first downbeat from an off-zero groove", () => {
+    const hits = groove(100, 0.3, 12);
+    const grid = estimateDrumGrid(hits, 30);
+    expect(grid).not.toBeNull();
+    expect(Math.abs((grid?.bpm ?? 0) - 100)).toBeLessThanOrEqual(0.25);
+    expect(grid?.originSec ?? -1).toBeGreaterThanOrEqual(0);
+    const bar = (4 * 60) / (grid?.bpm ?? 100);
+    expect(grid?.originSec ?? -1).toBeLessThan(bar);
+    const anchor = 0.3;
+    const cycles = Math.round((anchor - (grid?.originSec ?? 0)) / bar);
+    expect(Math.abs((grid?.originSec ?? 0) + cycles * bar - anchor)).toBeLessThan(0.03);
+  });
+
+  it("keeps the origin inside one bar when the drumming enters later", () => {
+    const bpm = 96;
+    const beat = 60 / bpm;
+    const firstDrum = 0.3 + 4 * 4 * beat;
+    const hits = groove(bpm, 0.3, 10, 4);
+    const grid = estimateDrumGrid(hits, 45);
+    expect(grid).not.toBeNull();
+    expect(Math.abs((grid?.bpm ?? 0) - bpm)).toBeLessThanOrEqual(0.25);
+    const bar = (4 * 60) / (grid?.bpm ?? bpm);
+    expect(grid?.originSec ?? -1).toBeGreaterThanOrEqual(0);
+    expect(grid?.originSec ?? bar).toBeLessThan(bar);
+    const cycles = Math.round((firstDrum - (grid?.originSec ?? 0)) / bar);
+    expect(Math.abs((grid?.originSec ?? 0) + cycles * bar - firstDrum)).toBeLessThan(0.03);
+  });
+
+  it("returns null when there are too few hits or no duration", () => {
+    expect(estimateDrumGrid(groove(100, 0.3, 1).slice(0, 4), 30)).toBeNull();
+    expect(estimateDrumGrid(groove(100, 0.3, 2), 0)).toBeNull();
+  });
+
+  it("picks the crash and kick downbeat over the other three beat positions", () => {
+    const bar = 2; // 120 BPM
+    const hits: GridHit[] = [];
+    for (let index = 0; index < 8; index += 1) {
+      const start = 0.5 + index * bar;
+      hits.push({ timeSec: start, pad: "crash_left", strength: 0.9 });
+      hits.push({ timeSec: start, pad: "kick", strength: 0.95 });
+      hits.push({ timeSec: start + 0.5, pad: "snare", strength: 0.9 });
+      hits.push({ timeSec: start + 1.0, pad: "kick", strength: 0.85 });
+      hits.push({ timeSec: start + 1.5, pad: "snare", strength: 0.9 });
+    }
+    const origin = estimateDownbeatOrigin(hits, 120);
+    expect(origin).toBeCloseTo(0.5, 2);
   });
 });

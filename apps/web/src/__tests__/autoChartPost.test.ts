@@ -7,6 +7,7 @@ import {
   mergeOnsetsIntoChart,
   phaseQuantizeOnsets,
   withEstimatedTempo,
+  withGridOriginFromNotes,
   type TypedOnsetLike,
 } from "@/engine/autoChartPost";
 
@@ -137,30 +138,97 @@ describe("mergeOnsetsIntoChart", () => {
 });
 
 describe("withEstimatedTempo", () => {
-  it("adopts the estimate on a template chart and rounds to one decimal", () => {
+  it("adopts the estimate on a template chart and rounds to two decimals", () => {
     const chart = { ...localChart(30), tempo: { bpm: 100, timeSignature: [4, 4] as [number, number], beats: [] } };
     const updated = withEstimatedTempo(chart, 115.348);
-    expect(updated.tempo.bpm).toBe(115.3);
+    expect(updated.tempo.bpm).toBe(115.35);
     expect(updated.tempo.timeSignature).toEqual([4, 4]);
+    expect(updated.tempo.originSec).toBeUndefined();
     expect(updated.notes).toEqual(chart.notes);
     expect(chart.tempo.bpm).toBe(100);
+  });
+
+  it("anchors the beat grid to the first downbeat without moving notes", () => {
+    const chart: VeloKitChart = {
+      ...localChart(30),
+      tempo: { bpm: 100, timeSignature: [4, 4], beats: [] },
+    };
+    const updated = withEstimatedTempo(chart, 115.348, 1.3924);
+    expect(updated.tempo.bpm).toBe(115.35);
+    expect(updated.tempo.originSec).toBe(1.392);
+    expect(updated.notes).toEqual(chart.notes);
+    expect(chart.tempo.originSec).toBeUndefined();
+  });
+
+  it("applies only the grid anchor when the operator typed a BPM", () => {
+    const chart: VeloKitChart = {
+      ...localChart(30),
+      tempo: { bpm: 120, timeSignature: [4, 4], beats: [] },
+    };
+    const updated = withEstimatedTempo(chart, null, 0.41);
+    expect(updated.tempo.bpm).toBe(120);
+    expect(updated.tempo.originSec).toBe(0.41);
   });
 
   it("returns the same chart for missing or non-finite estimates", () => {
     const chart = localChart(30);
     expect(withEstimatedTempo(chart, null)).toBe(chart);
     expect(withEstimatedTempo(chart, Number.NaN)).toBe(chart);
+    expect(withEstimatedTempo(chart, 92, Number.NaN)).toBe(chart);
   });
 
   it("returns the same chart when the estimate already matches", () => {
     const chart = { ...localChart(30), tempo: { bpm: 115.3, timeSignature: [4, 4] as [number, number], beats: [] } };
     expect(withEstimatedTempo(chart, 115.3)).toBe(chart);
+    const anchored = {
+      ...localChart(30),
+      tempo: { bpm: 115.3, timeSignature: [4, 4] as [number, number], beats: [], originSec: 0.4 },
+    };
+    expect(withEstimatedTempo(anchored, 115.3, 0.4)).toBe(anchored);
   });
 
   it("clamps estimates into the schema tempo range", () => {
     const chart = localChart(30);
     expect(withEstimatedTempo(chart, 5).tempo.bpm).toBe(20);
     expect(withEstimatedTempo(chart, 900).tempo.bpm).toBe(400);
+  });
+});
+
+describe("withGridOriginFromNotes", () => {
+  it("adds an origin to a saved model chart that predates tempo.originSec", () => {
+    const chart = localChart(30);
+    const beat = 0.6; // 100 BPM, bar = 2.4 s, downbeat lattice at 0.5 + k * 2.4
+    const notes = [];
+    for (let bar = 0; bar < 8; bar += 1) {
+      const start = 0.5 + bar * 4 * beat;
+      notes.push(
+        { id: `k-${bar}-0`, timeSec: start, pad: "kick" as const, hand: "ANY" as const, velocity: 0.9 },
+        { id: `c-${bar}`, timeSec: start, pad: "crash_left" as const, hand: "ANY" as const, velocity: 0.8 },
+        { id: `s-${bar}-1`, timeSec: start + beat, pad: "snare" as const, hand: "ANY" as const, velocity: 0.85 },
+        { id: `s-${bar}-3`, timeSec: start + 3 * beat, pad: "snare" as const, hand: "ANY" as const, velocity: 0.85 },
+      );
+    }
+    const withNotes: VeloKitChart = {
+      ...chart,
+      tempo: { bpm: 100, timeSignature: [4, 4], beats: [] },
+      notes,
+    };
+    const aligned = withGridOriginFromNotes(withNotes);
+    expect(aligned.tempo.bpm).toBe(withNotes.tempo.bpm);
+    expect(aligned.tempo.originSec ?? -1).toBeGreaterThanOrEqual(0);
+    expect(aligned.tempo.originSec ?? 9).toBeLessThan(4 * beat);
+    expect(Math.abs((aligned.tempo.originSec ?? 0) - 0.5)).toBeLessThan(0.03);
+    expect(aligned.notes).toEqual(withNotes.notes);
+  });
+
+  it("returns the same chart when an origin exists or notes are too sparse", () => {
+    const chart = localChart(30);
+    expect(withGridOriginFromNotes(chart)).toBe(chart);
+    const anchored: VeloKitChart = {
+      ...chart,
+      tempo: { ...chart.tempo, originSec: 0.25 },
+    };
+    expect(withGridOriginFromNotes(anchored)).toBe(anchored);
   });
 });
 

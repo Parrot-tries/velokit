@@ -269,7 +269,7 @@ test.describe("VeloKit beginner path", () => {
       w.velokitDesktop = {
         isDesktop: true,
         platform: "win32",
-        versions: { app: "1.6.3", electron: "45.8.2", chrome: "140" },
+        versions: { app: "1.6.4", electron: "45.8.2", chrome: "140" },
         importYouTube: async (url: string) => {
           w.__pastedImports.push(url);
           return { ok: false, error: "Simulated import stop" };

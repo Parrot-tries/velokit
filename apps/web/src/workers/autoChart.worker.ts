@@ -7,7 +7,8 @@ import {
   DRUM_MODEL_FPS,
   DRUM_MODEL_KEY_COUNT,
   collapseHiHatConflicts,
-  estimateTempoFromHits,
+  estimateDownbeatOrigin,
+  estimateDrumGrid,
   pickDrumModelHits,
   resampleAudio,
   type DrumModelHit,
@@ -39,6 +40,8 @@ export interface AutoChartResult {
   warning: string;
   onsets: AutoChartOnset[];
   estimatedBpm: number | null;
+  /** Chart-timeline time of the first downbeat on the estimated grid. */
+  gridOriginSec: number | null;
   analyzedSec: number;
   frameSize: number;
   hopSize: number;
@@ -179,6 +182,7 @@ function runWasmAnalysis(request: AutoChartRequest, wasm: WasmModule): AutoChart
         typeof data.estimated_bpm === "number" && Number.isFinite(data.estimated_bpm)
           ? data.estimated_bpm
           : null,
+      gridOriginSec: null,
       analyzedSec: typeof data.analyzed_sec === "number" ? data.analyzed_sec : 0,
       frameSize: typeof data.frame_size === "number" ? data.frame_size : 1024,
       hopSize: typeof data.hop_size === "number" ? data.hop_size : 256,
@@ -334,6 +338,7 @@ function runFallbackAnalysis(
     warning: EXPERIMENTAL_WARNING,
     onsets: [],
     estimatedBpm: request.bpm > 0 ? request.bpm : null,
+    gridOriginSec: null,
     analyzedSec,
     frameSize,
     hopSize,
@@ -575,6 +580,7 @@ function runFallbackAnalysis(
     warning: EXPERIMENTAL_WARNING,
     onsets,
     estimatedBpm: estimatedBpm ?? null,
+    gridOriginSec: null,
     analyzedSec,
     frameSize,
     hopSize,
@@ -800,12 +806,26 @@ async function runModelAnalysis(
   }
 
   let onsets = collapseHiHatConflicts(suppressAcrossWindows(collected, request.minGapSec));
-  const estimatedBpm =
-    request.bpm > 0
-      ? request.bpm
-      : estimateTempoFromHits(onsets, durationSec);
+  let estimatedBpm = request.bpm > 0 ? request.bpm : null;
+  let gridOriginSec: number | null = null;
+  if (request.bpm > 0) {
+    gridOriginSec =
+      onsets.length > 0
+        ? Math.round(estimateDownbeatOrigin(onsets, request.bpm) * 1000) / 1000
+        : null;
+  } else {
+    const grid = estimateDrumGrid(onsets, durationSec);
+    if (grid) {
+      estimatedBpm = grid.bpm;
+      gridOriginSec = grid.originSec;
+    }
+  }
   if (estimatedBpm !== null && request.stepsPerBeat > 0) {
     onsets = phaseQuantizeOnsets(onsets, estimatedBpm, request.stepsPerBeat, durationSec);
+    if (estimatedBpm !== null && onsets.length > 0) {
+      gridOriginSec =
+        Math.round(estimateDownbeatOrigin(onsets, estimatedBpm) * 1000) / 1000;
+    }
   }
   onProgress(0.98, "Analysis complete");
   return {
@@ -814,10 +834,27 @@ async function runModelAnalysis(
     warning: MODEL_WARNING,
     onsets,
     estimatedBpm,
+    gridOriginSec,
     analyzedSec: Math.round(durationSec * 100) / 100,
     frameSize: 0,
     hopSize: Math.round(1000 / MODEL_FPS),
     sampleRate: inRate,
+  };
+}
+
+/** Adds the downbeat grid origin for engines that only returned a tempo. */
+function withGridOrigin(result: AutoChartResult): AutoChartResult {
+  if (
+    result.gridOriginSec !== null ||
+    result.estimatedBpm === null ||
+    result.onsets.length === 0
+  ) {
+    return result;
+  }
+  return {
+    ...result,
+    gridOriginSec:
+      Math.round(estimateDownbeatOrigin(result.onsets, result.estimatedBpm) * 1000) / 1000,
   };
 }
 
@@ -845,7 +882,7 @@ async function handleAnalyze(request: AutoChartRequest): Promise<void> {
         post({ type: "progress", requestId: request.requestId, progress, stage });
       });
       if (modelResult) {
-        post({ type: "result", requestId: request.requestId, result: modelResult });
+        post({ type: "result", requestId: request.requestId, result: withGridOrigin(modelResult) });
         return;
       }
     }
@@ -858,14 +895,14 @@ async function handleAnalyze(request: AutoChartRequest): Promise<void> {
       if (wasmResult) {
         // The Rust detector already applies phase quantization when
         // stepsPerBeat > 0; quantizing again here would collapse real timing.
-        post({ type: "result", requestId: request.requestId, result: wasmResult });
+        post({ type: "result", requestId: request.requestId, result: withGridOrigin(wasmResult) });
         return;
       }
     }
     const result = runFallbackAnalysis(safeRequest, (progress, stage) => {
       post({ type: "progress", requestId: request.requestId, progress: progress * 0.99, stage });
     });
-    post({ type: "result", requestId: request.requestId, result });
+    post({ type: "result", requestId: request.requestId, result: withGridOrigin(result) });
   } catch (error) {
     post({
       type: "error",

@@ -274,4 +274,55 @@ describe("tempo math", () => {
     expect(lines.some((line) => line.kind === "sub")).toBe(true);
     expect(lines.some((line) => line.kind === "beat")).toBe(true);
   });
+
+  it("anchors the beat grid to tempo.originSec when a song starts later", () => {
+    const shifted = { ...constant, originSec: 1.25 };
+    expect(beatToSeconds(shifted, 0)).toBeCloseTo(1.25, 9);
+    expect(beatToSeconds(shifted, 4)).toBeCloseTo(3.25, 9);
+    expect(secondsToBeat(shifted, 1.25)).toBeCloseTo(0, 9);
+    expect(secondsToBeat(shifted, 0)).toBeCloseTo(-2.5, 9);
+    expect(beatToSeconds(shifted, secondsToBeat(shifted, 2.37))).toBeCloseTo(2.37, 9);
+
+    const grid = buildBeatGrid(shifted, 5);
+    expect(grid[0]).toMatchObject({ beatIndex: 0, timeSec: 1.25, barNumber: 1, isDownbeat: true });
+    expect(grid[4]).toMatchObject({ beatIndex: 4, barNumber: 2, isDownbeat: true });
+    expect(grid[4]?.timeSec).toBeCloseTo(3.25, 9);
+    expect(grid[grid.length - 1]?.timeSec).toBeLessThanOrEqual(5);
+
+    const lines = buildTimelineGrid(shifted, 0, 5, "1/4");
+    expect(lines[0]?.timeSec).toBeCloseTo(1.25, 9);
+    expect(lines[0]).toMatchObject({ kind: "bar", barNumber: 1 });
+    expect(snapTimeToGrid(shifted, 1.9, "1/8")).toBeCloseTo(2, 9);
+    expect(snapTimeToGrid(shifted, 0.2, "1/8")).toBeCloseTo(1.25, 9);
+  });
+
+  it("keeps beat integration continuous across a tempo change after the origin", () => {
+    const shiftedChange = {
+      bpm: 120,
+      timeSignature: [4, 4] as [number, number],
+      beats: [{ timeSec: 5, bpm: 60 }],
+      originSec: 1,
+    };
+    // 1 s to 5 s at 120 BPM = 8 beats, then 60 BPM = 1 s per beat.
+    expect(beatToSeconds(shiftedChange, 8)).toBeCloseTo(5, 9);
+    expect(beatToSeconds(shiftedChange, 10)).toBeCloseTo(7, 9);
+    expect(secondsToBeat(shiftedChange, 7)).toBeCloseTo(10, 9);
+    expect(beatToSeconds(shiftedChange, secondsToBeat(shiftedChange, 6.3))).toBeCloseTo(6.3, 9);
+  });
+
+  it("accepts a non-negative originSec in the chart schema and rejects negative values", () => {
+    const base = getStarterGroove("pocket-backbeat");
+    const withOrigin = {
+      ...structuredClone(base),
+      tempo: { ...structuredClone(base.tempo), originSec: 0.75 },
+    };
+    const parsed = validateChart(withOrigin);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.chart?.tempo.originSec).toBe(0.75);
+    const negative = {
+      ...structuredClone(base),
+      tempo: { ...structuredClone(base.tempo), originSec: -0.1 },
+    };
+    expect(validateChart(negative).valid).toBe(false);
+  });
 });

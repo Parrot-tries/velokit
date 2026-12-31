@@ -238,13 +238,208 @@ export function collapseHiHatConflicts<T extends { timeSec: number; pad: DrumPad
   return dropped.size === 0 ? hits.slice() : hits.filter((hit) => !dropped.has(hit));
 }
 
+export interface DrumGridEstimate {
+  /** Beat-grid tempo refined against the hits, two decimal places. */
+  bpm: number;
+  /** Chart-timeline time of the grid's first downbeat in [0, one bar). */
+  originSec: number;
+}
+
+type GridHit = {
+  timeSec: number;
+  pad: DrumPadId;
+  strength?: number;
+  velocity?: number;
+};
+
+const GRID_BEAT_WEIGHTS: Record<string, number> = {
+  kick: 1,
+  snare: 1,
+  crash_left: 1,
+  crash_right: 1,
+  tom_floor: 0.7,
+  tom_mid: 0.7,
+  tom_high: 0.7,
+  ride: 0.45,
+  hihat_closed: 0.35,
+  hihat_open: 0.35,
+};
+
+const GRID_DOWNBEAT_WEIGHTS: Record<string, number> = {
+  kick: 1,
+  snare: 0.6,
+  crash_left: 1.6,
+  crash_right: 1.6,
+  tom_floor: 0.5,
+  tom_mid: 0.5,
+  tom_high: 0.5,
+  ride: 0.3,
+  hihat_closed: 0.1,
+  hihat_open: 0.1,
+};
+
+const GRID_BEATS_PER_BAR = 4;
+const GRID_SEARCH_RADIUS_BPM = 1.5;
+const GRID_DOWNBEAT_WINDOW_SEC = 48;
+const GRID_DOWNBEAT_TOLERANCE_SEC = 0.05;
+
+function gridHitStrength(hit: GridHit): number {
+  const raw = hit.strength ?? hit.velocity ?? 0.6;
+  return Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0.6;
+}
+
+function gridHitWeight(hit: GridHit): number {
+  const base = GRID_BEAT_WEIGHTS[hit.pad] ?? 0.5;
+  return base * (0.5 + 0.5 * gridHitStrength(hit));
+}
+
+function downbeatHitWeight(hit: GridHit): number {
+  const base = GRID_DOWNBEAT_WEIGHTS[hit.pad] ?? 0.3;
+  return base * (0.5 + 0.5 * gridHitStrength(hit));
+}
+
+/**
+ * Fits a beat lattice of period 60/bpm to the hits. The circular mean of the
+ * weighted hit positions gives the beat phase; the comb score rewards hits on
+ * beats and (at a quarter of the weight) on eighth-note off-beats, so a steady
+ * groove pulls harder than one stray loud hit.
+ */
+function fitBeatLattice(
+  hits: ReadonlyArray<GridHit>,
+  bpm: number,
+): { phaseSec: number; score: number } {
+  const period = 60 / bpm;
+  if (!(period > 0)) return { phaseSec: 0, score: 0 };
+  let sumCos = 0;
+  let sumSin = 0;
+  let totalWeight = 0;
+  for (const hit of hits) {
+    if (!Number.isFinite(hit.timeSec)) continue;
+    const weight = gridHitWeight(hit);
+    const angle = (2 * Math.PI * hit.timeSec) / period;
+    sumCos += Math.cos(angle) * weight;
+    sumSin += Math.sin(angle) * weight;
+    totalWeight += weight;
+  }
+  if (!(totalWeight > 0) || (sumCos === 0 && sumSin === 0)) return { phaseSec: 0, score: 0 };
+  let angle = Math.atan2(sumSin, sumCos);
+  if (angle < 0) angle += 2 * Math.PI;
+  const phaseSec = (angle / (2 * Math.PI)) * period;
+  let comb = 0;
+  for (const hit of hits) {
+    if (!Number.isFinite(hit.timeSec)) continue;
+    const d = (hit.timeSec - phaseSec) / period;
+    const onBeat = Math.cos(Math.PI * d) ** 4;
+    const onEighth = Math.cos(Math.PI * (d - 0.5)) ** 4;
+    comb += gridHitWeight(hit) * (onBeat + 0.25 * onEighth);
+  }
+  return { phaseSec, score: comb / totalWeight };
+}
+
+/**
+ * Chooses which of the four beat positions in a bar is beat 1. Crashes and
+ * kicks weigh most because they mark downbeats; the vote is taken over the
+ * first 48 s of drumming so slow tempo drift later in a song cannot drown it.
+ */
+export function estimateDownbeatOrigin(
+  hits: ReadonlyArray<GridHit>,
+  bpm: number,
+  phaseSec?: number,
+  beatsPerBar = GRID_BEATS_PER_BAR,
+): number {
+  const period = 60 / Math.max(1, bpm);
+  const barSec = period * Math.max(1, Math.round(beatsPerBar));
+  const phase = phaseSec ?? fitBeatLattice(hits, bpm).phaseSec;
+  if (!(barSec > 0) || hits.length === 0) return Math.max(0, phase);
+  let firstTime = Infinity;
+  for (const hit of hits) {
+    if (Number.isFinite(hit.timeSec) && hit.timeSec < firstTime) firstTime = hit.timeSec;
+  }
+  if (!Number.isFinite(firstTime)) return Math.max(0, phase);
+  const horizon = firstTime + GRID_DOWNBEAT_WINDOW_SEC;
+  const kCount = Math.max(1, Math.round(beatsPerBar));
+  let bestOrigin = 0;
+  let bestEvidence = -1;
+  for (let k = 0; k < kCount; k += 1) {
+    const raw = phase + k * period;
+    const candidate = ((raw % barSec) + barSec) % barSec;
+    let evidence = 0;
+    let m = Math.max(
+      0,
+      Math.ceil((firstTime - GRID_DOWNBEAT_TOLERANCE_SEC - candidate) / barSec),
+    );
+    while (candidate + m * barSec <= horizon + GRID_DOWNBEAT_TOLERANCE_SEC) {
+      const downbeat = candidate + m * barSec;
+      for (const hit of hits) {
+        if (Math.abs(hit.timeSec - downbeat) <= GRID_DOWNBEAT_TOLERANCE_SEC) {
+          evidence += downbeatHitWeight(hit);
+        }
+      }
+      m += 1;
+    }
+    if (evidence > bestEvidence + 1e-9) {
+      bestEvidence = evidence;
+      bestOrigin = candidate;
+    }
+  }
+  return bestOrigin;
+}
+
+/**
+ * Refines the coarse hit-based tempo to hundredths of a BPM and finds the
+ * first downbeat of the bar lattice. `originSec` lets a chart's beat grid,
+ * bar lines, count-in and metronome line up with the recording instead of
+ * assuming beat 1 sits at t = 0.
+ */
+export function estimateDrumGrid(
+  hits: ReadonlyArray<GridHit>,
+  durationSec: number,
+): DrumGridEstimate | null {
+  if (hits.length < 8 || !(durationSec > 2)) return null;
+  const coarse = estimateTempoFromHits(hits, durationSec);
+  if (coarse === null) return null;
+
+  let center = coarse;
+  let bestScore = -Infinity;
+  let bestPhase = 0;
+  for (const pass of [
+    { radius: GRID_SEARCH_RADIUS_BPM, step: 0.02 },
+    { radius: 0.03, step: 0.002 },
+  ]) {
+    let passCenter = center;
+    let passScore = -Infinity;
+    let passPhase = bestPhase;
+    for (let offset = -pass.radius; offset <= pass.radius + 1e-9; offset += pass.step) {
+      const candidate = center + offset;
+      if (candidate < 68 || candidate > 186) continue;
+      const { phaseSec, score } = fitBeatLattice(hits, candidate);
+      if (score > passScore) {
+        passScore = score;
+        passCenter = candidate;
+        passPhase = phaseSec;
+      }
+    }
+    center = passCenter;
+    bestScore = passScore;
+    bestPhase = passPhase;
+  }
+  if (!(bestScore > -Infinity)) return null;
+  const bpm = Math.round(Math.min(400, Math.max(20, center)) * 100) / 100;
+  const refined = fitBeatLattice(hits, bpm);
+  const originSec = estimateDownbeatOrigin(hits, bpm, refined.phaseSec);
+  return {
+    bpm,
+    originSec: Math.round(originSec * 1000) / 1000,
+  };
+}
+
 /**
  * Estimates a practice tempo from detected hits using a 10 ms onset-strength
  * pulse train and harmonic autocorrelation in the 70..185 BPM range. Returns
  * null when there are too few hits to say anything useful.
  */
 export function estimateTempoFromHits(
-  hits: ReadonlyArray<{ timeSec: number; strength: number }>,
+  hits: ReadonlyArray<{ timeSec: number; strength?: number }>,
   durationSec: number,
 ): number | null {
   if (hits.length < 8 || !(durationSec > 2)) return null;
