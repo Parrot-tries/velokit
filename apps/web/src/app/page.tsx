@@ -5,7 +5,7 @@ import {
   countBars,
 } from "@velokit/chart-schema";
 
-const APP_VERSION = "1.6.2";
+const APP_VERSION = "1.6.3";
 const REPO_URL = "https://github.com/Parrot-tries/velokit";
 const RELEASES_URL = `${REPO_URL}/releases`;
 const DOCS_URL = `${REPO_URL}/tree/main/docs`;

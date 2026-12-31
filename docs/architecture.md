@@ -438,7 +438,11 @@ between runs so the model stays warm in memory.
    `minGapSec`, and closed/open hi-hat hits within 35 ms collapse to the stronger one
    (`collapseHiHatConflicts`). Tempo is estimated from the hit pulse train (10 ms bins, harmonic
    autocorrelation 68–186 BPM, parabolic refinement) unless the user supplied BPM. Phase-aligned
-   grid snapping runs only when `stepsPerBeat > 0`; it is off by default.
+   grid snapping runs only when `stepsPerBeat > 0`; it is off by default. When hits replace the chart
+   and the Tempo field was left at `0` (estimate), Studio applies the reported `estimatedBpm` to
+   `chart.tempo.bpm` through `withEstimatedTempo` before saving, so Play's beat grid, count-in and
+   metronome follow the song instead of the blank template's 100 BPM. A BPM typed into Tempo is
+   kept as entered.
 6. Result: `engine: "model"`, `analyzedSec` = full song duration, `hopSize: 20` (ms). The worker
    reports progress per window. If the ORT module, model fetch or session fails, the worker falls
    through to the WASM detector and then the TypeScript mirror below.

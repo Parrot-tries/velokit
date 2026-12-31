@@ -157,8 +157,11 @@ or missing hits. Adjust the controls and rerun:
   Kick/snare swaps are rare but possible on heavily processed or lo-fi recordings.
 - **Tempo estimate looks wrong:** tempo is estimated from the detected hits (68–186 BPM harmonic
   autocorrelation) only when Tempo is `0`. Enter the tempo manually for half/double-time confusion.
-  The "Use … BPM" button applies the estimate to the chart without moving existing notes. Tempo
-  only affects timing when Grid snap is on.
+  Applying hits with **Replace notes with hits** (or the automatic YouTube import) writes the
+  estimate into the chart's tempo, so Play's beat grid, count-in clicks and metronome run at the
+  song's tempo; the chart's notes never move. The "Use … BPM" button re-applies the estimate for
+  charts that already exist. Tempo never moves note timestamps, and Grid snap is what quantizes
+  them.
 - **Long recordings:** the whole song is transcribed in 24 s kept windows with 2 s context, up to the
   10-minute Studio limit. Each window is resampled on demand, so a 4–5 minute song stays under about
   1 GB and finishes in roughly 3–4 minutes on a typical desktop CPU (shorter tracks scale down). If

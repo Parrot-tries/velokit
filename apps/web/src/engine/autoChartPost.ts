@@ -1,4 +1,6 @@
 import {
+  MAX_BPM,
+  MIN_BPM,
   MIN_SAME_PAD_GAP_SEC,
   createNoteId,
   validateChart,
@@ -173,4 +175,22 @@ export function mergeOnsetsIntoChart(
     };
   }
   return { chart: validated.chart, added, skipped, error: null };
+}
+
+/**
+ * Adopts the auto-chart tempo estimate when the operator left the BPM field at
+ * 0 ("estimate from the detected hits"). Without this the imported chart kept
+ * the blank template's 100 BPM, so the Play beat grid, count-in and metronome
+ * ran at the wrong tempo for every song. Returns the same chart when the
+ * estimate is missing/invalid or already applied.
+ */
+export function withEstimatedTempo(
+  chart: VeloKitChart,
+  estimatedBpm: number | null | undefined,
+): VeloKitChart {
+  if (typeof estimatedBpm !== "number" || !Number.isFinite(estimatedBpm)) return chart;
+  const bpm = Math.round(Math.min(MAX_BPM, Math.max(MIN_BPM, estimatedBpm)) * 10) / 10;
+  if (Math.abs(bpm - chart.tempo.bpm) < 1e-9) return chart;
+  const validated = validateChart({ ...chart, tempo: { ...chart.tempo, bpm } });
+  return validated.valid && validated.chart ? validated.chart : chart;
 }

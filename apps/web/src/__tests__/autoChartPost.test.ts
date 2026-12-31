@@ -6,6 +6,7 @@ import {
   markModelAutoChart,
   mergeOnsetsIntoChart,
   phaseQuantizeOnsets,
+  withEstimatedTempo,
   type TypedOnsetLike,
 } from "@/engine/autoChartPost";
 
@@ -132,6 +133,34 @@ describe("mergeOnsetsIntoChart", () => {
     expect(result.error).toBeNull();
     expect(result.added).toBe(0);
     expect(result.chart?.notes).toHaveLength(0);
+  });
+});
+
+describe("withEstimatedTempo", () => {
+  it("adopts the estimate on a template chart and rounds to one decimal", () => {
+    const chart = { ...localChart(30), tempo: { bpm: 100, timeSignature: [4, 4] as [number, number], beats: [] } };
+    const updated = withEstimatedTempo(chart, 115.348);
+    expect(updated.tempo.bpm).toBe(115.3);
+    expect(updated.tempo.timeSignature).toEqual([4, 4]);
+    expect(updated.notes).toEqual(chart.notes);
+    expect(chart.tempo.bpm).toBe(100);
+  });
+
+  it("returns the same chart for missing or non-finite estimates", () => {
+    const chart = localChart(30);
+    expect(withEstimatedTempo(chart, null)).toBe(chart);
+    expect(withEstimatedTempo(chart, Number.NaN)).toBe(chart);
+  });
+
+  it("returns the same chart when the estimate already matches", () => {
+    const chart = { ...localChart(30), tempo: { bpm: 115.3, timeSignature: [4, 4] as [number, number], beats: [] } };
+    expect(withEstimatedTempo(chart, 115.3)).toBe(chart);
+  });
+
+  it("clamps estimates into the schema tempo range", () => {
+    const chart = localChart(30);
+    expect(withEstimatedTempo(chart, 5).tempo.bpm).toBe(20);
+    expect(withEstimatedTempo(chart, 900).tempo.bpm).toBe(400);
   });
 });
 

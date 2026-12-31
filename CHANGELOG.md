@@ -4,6 +4,20 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.3] - 2026-12-31
+
+Tempo fixes so imported songs play on the beat in Play, Strum view and Easy mode.
+
+### Fixed
+
+- **Imported charts kept the 100 BPM template.** Pasting a YouTube link ran the model, placed the
+  hits and saved the chart, but the chart's tempo stayed at the blank template's 100 BPM. Play's
+  bar counter, lane beat lines, count-in clicks and metronome therefore ran at 100 BPM against a
+  115 BPM song. When the auto-chart Tempo field is left at `0` (estimate), applying hits now
+  adopts the estimated tempo (`withEstimatedTempo`) before the chart is saved, for both the
+  auto-applied YouTube import path and the manual **Replace notes with hits** path. A manually
+  entered BPM is kept as typed.
+
 ## [1.6.2] - 2026-12-30
 
 Long-song reliability and speed for the drum-model auto-chart.

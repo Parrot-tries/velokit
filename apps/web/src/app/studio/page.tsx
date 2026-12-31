@@ -38,6 +38,7 @@ import {
   hasModelAutoChart,
   markModelAutoChart,
   mergeOnsetsIntoChart,
+  withEstimatedTempo,
 } from "@/engine/autoChartPost";
 import { loadChartAudio, saveChartAudio } from "@/engine/audioLibrary";
 import type { VeloKitDesktopBridge } from "@/types/velokit-desktop";
@@ -844,19 +845,32 @@ function ChartStudio() {
                 text: merged.error ?? "The auto-chart hits could not be applied.",
               });
             } else {
-              chartRef.current = merged.chart;
-              setChart(merged.chart);
+              // The auto-chart BPM field starts at 0 ("estimate"). When it was
+              // left there, adopt the worker's tempo estimate so Play's beat
+              // grid, count-in and metronome match the song instead of the
+              // blank chart's 100 BPM template.
+              const tempoRequested = Number(acBpmText);
+              const chartToApply =
+                (!acBpmText.trim() || !(tempoRequested > 0)) && data.result.estimatedBpm !== null
+                  ? withEstimatedTempo(merged.chart, data.result.estimatedBpm)
+                  : merged.chart;
+              chartRef.current = chartToApply;
+              setChart(chartToApply);
               if (data.result.engine === "model") {
-                markModelAutoChart(window.localStorage, merged.chart.id);
+                markModelAutoChart(window.localStorage, chartToApply.id);
               }
               const skippedNote =
                 merged.skipped > 0
                   ? ` ${merged.skipped} hit${merged.skipped === 1 ? "" : "s"} skipped on the same pad within ${Math.round(MIN_SAME_PAD_GAP_SEC * 1000)} ms.`
                   : "";
-              appliedSummary = ` Placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote}`;
+              const tempoNote =
+                chartToApply.tempo.bpm !== merged.chart.tempo.bpm
+                  ? ` Tempo set to ${chartToApply.tempo.bpm} BPM from the detected hits.`
+                  : "";
+              appliedSummary = ` Placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote}${tempoNote}`;
               let savedNote = "";
               try {
-                storage.saveCustomChart(merged.chart);
+                storage.saveCustomChart(chartToApply);
                 setSavedCharts(storage.getCustomCharts());
                 setIsSaved(true);
                 savedNote = " Saved to this browser, so importing this link again reopens it instantly.";
@@ -865,7 +879,7 @@ function ChartStudio() {
               }
               setMessage({
                 tone: "success",
-                text: `Auto-chart placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote}${savedNote} Review the hits and fix pad labels if needed, then open in Play.`,
+                text: `Auto-chart placed ${merged.added} hit${merged.added === 1 ? "" : "s"} on the timeline.${skippedNote}${tempoNote}${savedNote} Review the hits and fix pad labels if needed, then open in Play.`,
               });
             }
           }
@@ -1135,21 +1149,32 @@ function ChartStudio() {
         });
         return;
       }
-      chartRef.current = merged.chart;
-      setChart(merged.chart);
+      const tempoRequested = Number(acBpmText);
+      const chartToApply =
+        mode === "replace" &&
+        (!acBpmText.trim() || !(tempoRequested > 0)) &&
+        result.estimatedBpm !== null
+          ? withEstimatedTempo(merged.chart, result.estimatedBpm)
+          : merged.chart;
+      chartRef.current = chartToApply;
+      setChart(chartToApply);
       if (result.engine === "model" && mode === "replace") {
-        markModelAutoChart(window.localStorage, merged.chart.id);
+        markModelAutoChart(window.localStorage, chartToApply.id);
       }
+      const tempoNote =
+        chartToApply.tempo.bpm !== merged.chart.tempo.bpm
+          ? ` Tempo set to ${chartToApply.tempo.bpm} BPM from the detected hits.`
+          : "";
       setMessage({
         tone: "success",
         text: `${mode === "replace" ? "Replaced the chart with" : "Added"} ${merged.added} hit${merged.added === 1 ? "" : "s"}${
           merged.skipped > 0
             ? ` (${merged.skipped} skipped: same pad within ${Math.round(MIN_SAME_PAD_GAP_SEC * 1000)} ms)`
             : ""
-        }. Review every hit on the timeline and fix pad labels before saving.`,
+        }.${tempoNote} Review every hit on the timeline and fix pad labels before saving.`,
       });
     },
-    [analysisResult, chart],
+    [acBpmText, analysisResult, chart],
   );
 
   const handleUseEstimatedTempo = useCallback(() => {
