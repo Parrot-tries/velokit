@@ -11,7 +11,7 @@ grooves, or paste a YouTube link in the desktop app to fetch its audio on your m
 run the auto-chart worker. A timestamped Song map breaks every chart into parts with per-drum step
 grids so you can see exactly what plays when.
 
-- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.6.4)
+- **Releases:** <https://github.com/Parrot-tries/velokit/releases> (latest: v1.7.0)
 - **Windows installer:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Setup.exe>
 - **Portable exe:** <https://github.com/Parrot-tries/velokit/releases/latest/download/VeloKit-Portable.exe>
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)

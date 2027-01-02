@@ -1,0 +1,2 @@
+# Generated parity fixtures are data, not hand-written source.
+tools/parity/fixtures/* linguist-generated=true

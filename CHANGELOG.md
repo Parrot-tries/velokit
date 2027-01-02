@@ -4,6 +4,55 @@ All notable changes to VeloKit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] - 2027-01-02
+
+VeloKit's domain logic now lives in one Rust core, pinned to the TypeScript behavior by generated
+parity fixtures, with a thin WebAssembly boundary that the browser worker and MIDI import prefer.
+
+### Added
+
+- **Rust domain core (`crates/velokit-core`).** Single source of truth for the Chart v1 schema and
+  limits, Zod-compatible validation with the same issue codes, messages and ordering, normalization
+  and canonical JSON export, JavaScript-compatible `Math.round`, `toFixed` and number formatting,
+  beat/time math, snapping, beat grids and timeline grids, starter grooves, hit judging and
+  summaries, song map parts and strum groups, Coach states and chord naming, storage validation and
+  v0 migration with the full `VeloKitStorage` state machine, Standard MIDI File import, Web MIDI
+  bridge parsing and statistics, count-in scheduling, drum-model GM mapping, peak picking and NMS,
+  auto-chart post-processing, and the worker pipeline (request sanitization, fallback detector,
+  model window planning, cross-window suppression, finalization and WASM result decoding).
+- **Parity harness (`tools/parity/`).** An esbuild harness bundles the live TypeScript modules and
+  writes fixtures replayed by the Rust tests and Vitest WASM suites: validation, normalization,
+  timing and starter data, detector, song parts, coach, drum model and auto-chart post, MIDI
+  import, count-in, MIDI bridge, storage migrations and scenarios, and the auto-chart worker.
+- **WASM boundary (`crates/velokit-dsp`).** JSON-envelope exports for full `ValidationResult`
+  validation (`validate_chart_json`), Zod-ordered parse issues (`parse_chart_json`), MIDI import
+  with typed error codes (`midi_to_chart_json`), fallback onset detection with default or request
+  parameters (`detect_onsets_json`, `detect_onsets_params_json`), drum-model hit picking and result
+  finalization (`pick_drum_model_hits_json`, `finalize_model_hits_json`) and a stateful browser
+  storage adapter (`WasmVeloKitStorage`).
+- **Browser integration.** The auto-chart worker routes drum-model hit picking, finalization and
+  the parameterized fallback detector through WASM when the package is present; `/play` MIDI import
+  prefers the Rust parser; `apps/web/src/wasm/velokitCore.ts` adds a typed loader, storage adapter
+  and validator/MIDI helpers. TypeScript implementations stay as offline fallbacks.
+- **WASM client tests.** `wasmCore.test.ts` replays all 120 validation cases and 51 MIDI cases
+  through WASM against the TypeScript oracle; `wasmStorage.test.ts` exercises the public storage
+  API and v0 migration with byte-identical backing state and reconstructed errors.
+- **Portable WASM build script.** `pnpm wasm:build` runs `scripts/build-wasm.mjs`, using
+  `wasm-pack` when available and otherwise `cargo build -p velokit-dsp --target
+  wasm32-unknown-unknown --release` plus `wasm-bindgen`.
+
+### Changed
+
+- `crates/velokit-dsp` is now a boundary crate; its schema, validation, MIDI and onset
+  implementations moved into `velokit-core` with compatibility re-exports.
+- The web CI job downloads the WASM build artifact before typechecking and tests so the WASM
+  adapter suites run against the built package.
+- Docs and architecture notes describe the `velokit-core` / `velokit-dsp` split, the parity
+  harness and the updated WASM rebuild steps.
+- Verified at release: 121 TypeScript tests (97 web including the WASM suites, 24 chart schema),
+  7 desktop tests, 57 Rust tests (36 core, 21 DSP), 20 Playwright checks, plus the WASM parity
+  checks (8 model scenarios, 13 fallback cases, 437 storage operations).
+
 ## [1.6.4] - 2026-12-31
 
 Beat-grid alignment so imported songs click, count and line up with the recording instead of
