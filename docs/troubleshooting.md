@@ -116,29 +116,35 @@ The primary engine is the Dettato drum model (`Engine: Dettato drum model`), whi
 `apps/web/public/` (the build step runs `apps/web/scripts/copy-ort.mjs` to stage `/ort/` from
 `node_modules/onnxruntime-web`). If the model or ORT cannot load, the worker reports
 `Rust WASM detector` (when `/wasm/velokit_dsp.js` is built) or `pure-TypeScript fallback detector`.
+The same WASM package also supplies the Rust chart validator/MIDI import (preferred by `/play`) and
+the drum-model hit picking/finalization used by the worker when present.
 
-To rebuild the optional Rust WASM fallback:
+To rebuild the optional Rust WASM package:
 
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-pack            # or download a wasm-pack binary
-pnpm wasm:build                    # wasm-pack build + node scripts/copy-wasm.mjs
+pnpm wasm:build                    # builds crates/velokit-dsp and copies into apps/web/public/wasm
 pnpm build
 ```
 
-If `wasm-pack` is not available, the same package can be produced with the plain Cargo toolchain and
-`wasm-bindgen-cli` (install it at the version matching `wasm-bindgen` in `Cargo.lock`):
+`pnpm wasm:build` runs `scripts/build-wasm.mjs`, which uses `wasm-pack` when it is on PATH. If
+`wasm-pack` is not available it falls back to the plain Cargo toolchain and `wasm-bindgen-cli`
+(install it at the version matching `wasm-bindgen` in `Cargo.lock`; currently 0.2.132). To run that
+manual path yourself:
 
 ```bash
-cargo install wasm-bindgen-cli --version 0.2.131 --locked
+cargo install wasm-bindgen-cli --version 0.2.132 --locked
 cargo build -p velokit-dsp --target wasm32-unknown-unknown --release
 wasm-bindgen --target web --out-dir crates/velokit-dsp/pkg \
   target/wasm32-unknown-unknown/release/velokit_dsp.wasm
 node scripts/copy-wasm.mjs
 ```
 
-The fallback detectors are fully functional without the model — they just miss more hits and
-mislabel more pads.
+Without the WASM package the TypeScript mirrors keep every feature working, including `/play` MIDI
+import, and the Vitest WASM suites (`wasmCore.test.ts`, `wasmStorage.test.ts`) skip themselves. The
+fallback detectors are fully functional without the model — they just miss more hits and mislabel
+more pads.
 
 ## Auto-chart finds too few or too many hits
 

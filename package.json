@@ -16,7 +16,7 @@
     "test": "turbo run test",
     "lint": "turbo run typecheck",
     "e2e": "pnpm --filter web exec playwright test",
-    "wasm:build": "wasm-pack build crates/velokit-dsp --target web --out-dir pkg --release && node scripts/copy-wasm.mjs",
+    "wasm:build": "node scripts/build-wasm.mjs",
     "cargo:test": "cargo test --workspace",
     "cargo:clippy": "cargo clippy --workspace --all-targets -- -D warnings",
     "format": "prettier --write \"**/*.{ts,tsx,json,md,css,yml,yaml}\""

@@ -1,13 +1,18 @@
-use velokit_dsp::midi::{midi_to_chart, MidiError};
-use velokit_dsp::onset::{
-    detect_onsets, quantize_onsets, transcribe_to_json, OnsetCandidate, OnsetOptions,
+use velokit_dsp::auto_chart::{
+    run_fallback_analysis, AutoChartInput, AutoChartOnset, AutoChartResult,
 };
+use velokit_dsp::auto_chart_post::{phase_quantize_onsets, QuantizableOnset};
+use velokit_dsp::midi::{midi_to_chart, MidiImportErrorCode};
 use velokit_dsp::schema::{
     default_kit_mapping, default_midi_mapping, AudioMode, Chart, ChartAudio, ChartNote, ChartTempo,
     Difficulty, DrumPad, Hand, TempoChange, SCHEMA_VERSION,
 };
-use velokit_dsp::validate::{validate_chart, validate_json, ValidationReport};
-use velokit_dsp::wasm::{detect_onsets_json, midi_to_chart_json, validate_chart_json};
+use velokit_dsp::validate::parse_chart;
+use velokit_dsp::validators::validate_chart as validate_chart_value;
+use velokit_dsp::wasm::{
+    detect_onsets_json, detect_onsets_params_json, midi_to_chart_json, parse_chart_json,
+    validate_chart_json,
+};
 
 fn sample_chart() -> Chart {
     Chart {
@@ -23,11 +28,7 @@ fn sample_chart() -> Chart {
             duration_sec: 10.0,
             offset_ms: 0.0,
         },
-        tempo: ChartTempo {
-            bpm: 120.0,
-            time_signature: [4, 4],
-            beats: vec![],
-        },
+        tempo: ChartTempo::new(120.0, [4, 4], vec![]),
         kit_mapping: default_kit_mapping(),
         midi_mapping: default_midi_mapping(),
         notes: vec![
@@ -59,10 +60,18 @@ fn sample_chart() -> Chart {
     }
 }
 
+fn chart_value(chart: &Chart) -> serde_json::Value {
+    serde_json::to_value(chart).expect("chart serializes")
+}
+
 #[test]
 fn valid_chart_has_no_issues() {
     let chart = sample_chart();
-    assert!(validate_chart(&chart).is_empty());
+    let value = chart_value(&chart);
+    assert!(parse_chart(&value).is_ok());
+    let result = validate_chart_value(&value);
+    assert!(result.valid, "unexpected issues: {:?}", result.errors);
+    assert!(result.errors.is_empty());
 }
 
 #[test]
@@ -76,8 +85,16 @@ fn duplicate_note_ids_are_reported() {
         velocity: 0.5,
         accent: None,
     });
-    let issues = validate_chart(&chart);
-    assert!(issues.iter().any(|issue| issue.code == "DUPLICATE_NOTE_ID"));
+    let result = validate_chart_value(&chart_value(&chart));
+    assert!(!result.valid);
+    assert!(
+        result
+            .errors
+            .iter()
+            .any(|issue| issue.message == "Duplicate note id 'n1'"),
+        "errors: {:?}",
+        result.errors
+    );
 }
 
 #[test]
@@ -91,12 +108,20 @@ fn same_pad_overlap_is_reported_but_stacked_pads_are_allowed() {
         velocity: 0.4,
         accent: None,
     });
-    let issues = validate_chart(&chart);
-    assert!(issues.iter().any(|issue| issue.code == "NOTE_OVERLAP"));
+    let result = validate_chart_value(&chart_value(&chart));
+    assert!(!result.valid);
+    assert!(
+        result
+            .errors
+            .iter()
+            .any(|issue| issue.message.contains("overlap")),
+        "errors: {:?}",
+        result.errors
+    );
 
-    let clean = sample_chart();
     // n2 and n3 share timeSec 1.0 on different pads and are valid.
-    assert!(validate_chart(&clean).is_empty());
+    let clean = sample_chart();
+    assert!(validate_chart_value(&chart_value(&clean)).valid);
 }
 
 #[test]
@@ -106,24 +131,47 @@ fn structural_invariants_are_checked() {
     chart.tempo.bpm = 900.0;
     chart.audio.duration_sec = 0.1;
     chart.kit_mapping.remove(&DrumPad::Ride);
-    let codes: Vec<String> = validate_chart(&chart)
-        .into_iter()
-        .map(|issue| issue.code)
-        .collect();
-    assert!(codes
+    let result = validate_chart_value(&chart_value(&chart));
+    assert!(!result.valid);
+    let paths: Vec<&str> = result
+        .errors
         .iter()
-        .any(|code| code == "UNSUPPORTED_SCHEMA_VERSION"));
-    assert!(codes.iter().any(|code| code == "BPM_RANGE"));
-    assert!(codes.iter().any(|code| code == "DURATION_RANGE"));
-    assert!(codes.iter().any(|code| code == "MISSING_KIT_MAPPING"));
+        .map(|issue| issue.path.as_str())
+        .collect();
+    assert!(
+        paths.contains(&"schemaVersion"),
+        "missing schemaVersion issue: {:?}",
+        result.errors
+    );
+    assert!(
+        paths.contains(&"tempo.bpm"),
+        "missing tempo.bpm issue: {:?}",
+        result.errors
+    );
+    assert!(
+        paths.contains(&"audio.durationSec"),
+        "missing audio.durationSec issue: {:?}",
+        result.errors
+    );
+    assert!(
+        paths.contains(&"kitMapping.ride"),
+        "missing kitMapping.ride issue: {:?}",
+        result.errors
+    );
 }
 
 #[test]
 fn url_mode_requires_a_url() {
     let mut chart = sample_chart();
     chart.audio.mode = AudioMode::Url;
-    let issues = validate_chart(&chart);
-    assert!(issues.iter().any(|issue| issue.code == "MISSING_AUDIO_URL"));
+    let result = validate_chart_value(&chart_value(&chart));
+    assert!(!result.valid);
+    assert!(
+        result.errors.iter().any(|issue| issue.path == "audio.url"
+            && issue.message == "audio.url is required when audio.mode is 'url'"),
+        "errors: {:?}",
+        result.errors
+    );
 }
 
 #[test]
@@ -139,8 +187,16 @@ fn tempo_changes_must_be_sorted_and_in_range() {
             bpm: 130.0,
         },
     ];
-    let issues = validate_chart(&chart);
-    assert!(issues.iter().any(|issue| issue.code == "UNSORTED_TEMPO"));
+    let result = validate_chart_value(&chart_value(&chart));
+    assert!(!result.valid);
+    assert!(
+        result
+            .errors
+            .iter()
+            .any(|issue| issue.message == "Tempo changes must be sorted by timeSec"),
+        "errors: {:?}",
+        result.errors
+    );
 }
 
 #[test]
@@ -160,13 +216,14 @@ fn serde_round_trip_matches_typescript_field_names() {
 
 #[test]
 fn validate_json_separates_parse_errors_from_invalid_charts() {
-    assert!(validate_json("{not json").is_err());
+    assert!(serde_json::from_str::<serde_json::Value>("{not json").is_err());
     let mut chart = sample_chart();
     chart.tempo.bpm = 5.0;
-    let json = serde_json::to_string(&chart).expect("serializes");
-    let report: ValidationReport = validate_json(&json).expect("parses");
-    assert!(!report.valid);
-    assert!(!report.errors.is_empty());
+    let value = chart_value(&chart);
+    let result = validate_chart_value(&value);
+    assert!(!result.valid);
+    assert!(!result.errors.is_empty());
+    assert!(result.errors.iter().any(|issue| issue.path == "tempo.bpm"));
 }
 
 #[test]
@@ -181,6 +238,21 @@ fn wasm_validate_export_returns_envelopes() {
         serde_json::from_str(&validate_chart_json("{")).expect("valid envelope");
     assert_eq!(broken["ok"], false);
     assert_eq!(broken["error"]["code"], "INVALID_JSON");
+
+    let mut invalid = sample_chart();
+    invalid.tempo.bpm = 5.0;
+    let invalid_envelope: serde_json::Value = serde_json::from_str(&validate_chart_json(
+        &serde_json::to_string(&invalid).unwrap(),
+    ))
+    .expect("valid envelope");
+    assert_eq!(invalid_envelope["ok"], true);
+    assert_eq!(invalid_envelope["data"]["valid"], false);
+    assert_eq!(invalid_envelope["data"]["errors"][0]["path"], "tempo.bpm");
+
+    let parsed_envelope: serde_json::Value =
+        serde_json::from_str(&parse_chart_json(&json)).expect("valid envelope");
+    assert_eq!(parsed_envelope["ok"], true);
+    assert_eq!(parsed_envelope["data"]["id"], "unit-test-groove");
 }
 
 fn encode_vlq(mut value: u32) -> Vec<u8> {
@@ -250,7 +322,7 @@ fn midi_format_zero_parses_channel_ten_percussion() {
     assert_eq!(chart.notes[1].time_sec, 0.5);
     assert_eq!(chart.notes[1].pad, DrumPad::Snare);
     assert_eq!(chart.notes[1].accent, Some(true));
-    assert!(validate_chart(&chart).is_empty());
+    assert!(validate_chart_value(&chart_value(&chart)).valid);
 }
 
 #[test]
@@ -311,7 +383,7 @@ fn midi_format_one_merges_tempo_map_tracks_and_time_signature() {
     assert!((chart.notes[1].time_sec - 0.5).abs() < 1e-9);
     assert_eq!(chart.notes[2].pad, DrumPad::Ride);
     assert!((chart.notes[2].time_sec - 0.75).abs() < 1e-9);
-    assert!(validate_chart(&chart).is_empty());
+    assert!(validate_chart_value(&chart_value(&chart)).valid);
 }
 
 #[test]
@@ -329,43 +401,41 @@ fn midi_duplicate_same_pad_hits_inside_twelve_ms_are_coalesced() {
 
 #[test]
 fn midi_rejects_malformed_inputs_with_typed_errors() {
-    assert_eq!(midi_to_chart(&[0, 1, 2], "x"), Err(MidiError::TooShort));
+    let error = midi_to_chart(&[0, 1, 2], "x").expect_err("too short");
+    assert_eq!(error.code, MidiImportErrorCode::TooShort);
     let mut bad_header = smf(0, 480, &[]);
     bad_header[0] = b'X';
-    assert!(matches!(
-        midi_to_chart(&bad_header, "x"),
-        Err(MidiError::InvalidHeader(_))
-    ));
+    let error = midi_to_chart(&bad_header, "x").expect_err("bad header");
+    assert_eq!(error.code, MidiImportErrorCode::InvalidHeader);
 
     let mut format_two = smf(2, 480, &[]);
     format_two[8] = 0;
     format_two[9] = 2;
-    assert_eq!(
-        midi_to_chart(&format_two, "x"),
-        Err(MidiError::UnsupportedFormat(2))
-    );
+    let error = midi_to_chart(&format_two, "x").expect_err("format 2");
+    assert_eq!(error.code, MidiImportErrorCode::UnsupportedFormat);
 
     let mut smpte = smf(0, 0xE728, &[]);
     smpte[12] = 0xE7;
     smpte[13] = 0x28;
-    assert!(matches!(
-        midi_to_chart(&smpte, "x"),
-        Err(MidiError::UnsupportedDivision(_))
-    ));
+    let error = midi_to_chart(&smpte, "x").expect_err("SMPTE division");
+    assert_eq!(error.code, MidiImportErrorCode::UnsupportedDivision);
 
     let truncated = smf(0, 480, &[vec![0x00, 0x90]]);
-    assert!(matches!(
-        midi_to_chart(&truncated, "x"),
-        Err(MidiError::TruncatedTrack(0) | MidiError::InvalidDataByte)
-    ));
+    let error = midi_to_chart(&truncated, "x").expect_err("truncated");
+    assert!(
+        matches!(
+            error.code,
+            MidiImportErrorCode::Truncated | MidiImportErrorCode::InvalidData
+        ),
+        "unexpected code {:?}",
+        error.code
+    );
 
     let mut no_drums = Vec::new();
     push_event(&mut no_drums, 0, &[0x90, 36, 100]); // channel 1 only
     end_of_track(&mut no_drums);
-    assert_eq!(
-        midi_to_chart(&smf(0, 480, &[no_drums]), "x"),
-        Err(MidiError::NoPercussionNotes)
-    );
+    let error = midi_to_chart(&smf(0, 480, &[no_drums]), "x").expect_err("no drums");
+    assert_eq!(error.code, MidiImportErrorCode::NoPercussion);
 }
 
 #[test]
@@ -383,44 +453,52 @@ fn wasm_midi_export_returns_structured_envelopes() {
     let bad: serde_json::Value =
         serde_json::from_str(&midi_to_chart_json(&[1, 2, 3], "Test")).expect("valid JSON");
     assert_eq!(bad["ok"], false);
-    assert_eq!(bad["error"]["code"], "MIDI_PARSE_ERROR");
+    assert_eq!(bad["error"]["code"], "TOO_SHORT");
+}
+
+fn onset_at(time_sec: f64, pad: DrumPad, velocity: f64, strength: f64) -> AutoChartOnset {
+    AutoChartOnset {
+        time_sec,
+        pad,
+        velocity,
+        strength,
+    }
 }
 
 #[test]
 fn quantization_snaps_to_grid_and_keeps_strongest_collision() {
     let candidates = vec![
-        OnsetCandidate {
-            time_sec: 0.49,
-            pad: DrumPad::Kick,
-            velocity: 0.6,
-            strength: 0.4,
-        },
-        OnsetCandidate {
-            time_sec: 0.51,
-            pad: DrumPad::Kick,
-            velocity: 0.9,
-            strength: 0.9,
-        },
-        OnsetCandidate {
-            time_sec: 0.50,
-            pad: DrumPad::Snare,
-            velocity: 0.7,
-            strength: 0.7,
-        },
+        onset_at(0.49, DrumPad::Kick, 0.6, 0.4),
+        onset_at(0.51, DrumPad::Kick, 0.9, 0.9),
+        onset_at(0.50, DrumPad::Snare, 0.7, 0.7),
     ];
-    let snapped = quantize_onsets(&candidates, 120.0, 4);
-    assert_eq!(snapped.len(), 2);
+    let snapped = phase_quantize_onsets(&candidates, 120.0, 4.0, None);
+    assert_eq!(snapped.len(), 2, "snapped: {snapped:?}");
     let kick = snapped
         .iter()
         .find(|candidate| candidate.pad == DrumPad::Kick)
         .expect("kick present");
-    assert_eq!(kick.time_sec, 0.5);
     assert_eq!(kick.velocity, 0.9);
+    assert_eq!(kick.strength, 0.9);
     let snare = snapped
         .iter()
         .find(|candidate| candidate.pad == DrumPad::Snare)
         .expect("snare present");
-    assert!((snare.time_sec - 0.5).abs() < 1e-9);
+    // Phase-aligned quantization keeps the cluster's estimated downbeat instead of
+    // forcing hits onto a zero-phase grid; the two nearby kicks collapse to one hit.
+    assert!(
+        (kick.time_sec - 0.5).abs() < 0.01,
+        "kick at {}",
+        kick.time_sec
+    );
+    assert!(
+        (kick.time_sec - snare.time_sec).abs() < 1e-9,
+        "kick {} vs snare {}",
+        kick.time_sec,
+        snare.time_sec
+    );
+    // The trait is re-exported for callers with their own onset structs.
+    let _ = candidates[0].q_time_sec();
 }
 
 fn lcg_next(state: &mut u64) -> f32 {
@@ -518,11 +596,29 @@ fn synthetic_drum_bar(sample_rate: u32) -> Vec<f32> {
     buffer
 }
 
+fn fallback(
+    samples: &[f32],
+    sample_rate: f64,
+    bpm: f64,
+    steps_per_beat: f64,
+    sensitivity: f64,
+    min_gap_sec: f64,
+) -> AutoChartResult {
+    run_fallback_analysis(&AutoChartInput {
+        samples,
+        sample_rate,
+        bpm,
+        steps_per_beat,
+        sensitivity,
+        min_gap_sec,
+    })
+}
+
 #[test]
 fn onset_detector_finds_three_synthetic_hits_and_classifies_them() {
     let sample_rate = 44_100u32;
     let samples = synthetic_drum_bar(sample_rate);
-    let detection = detect_onsets(&samples, sample_rate, 120.0, 4, OnsetOptions::default());
+    let detection = fallback(&samples, sample_rate as f64, 120.0, 4.0, 1.0, 0.06);
 
     assert!(detection.experimental);
     assert!(detection.warning.contains("Experimental"));
@@ -572,7 +668,7 @@ fn onset_detector_rejects_tonal_notes_without_drums() {
             }
         }
     }
-    let detection = detect_onsets(&samples, sample_rate, 0.0, 4, OnsetOptions::default());
+    let detection = fallback(&samples, sample_rate as f64, 0.0, 4.0, 1.0, 0.06);
     // Seven tonal notes used to produce seven chart hits; the percussion gate may leave
     // at most a stray edge transient, never a drum pattern.
     assert!(
@@ -584,12 +680,12 @@ fn onset_detector_rejects_tonal_notes_without_drums() {
 
 #[test]
 fn onset_detection_handles_empty_audio_and_auto_bpm() {
-    let empty = detect_onsets(&[], 44_100, 0.0, 4, OnsetOptions::default());
+    let empty = fallback(&[], 44_100.0, 0.0, 4.0, 1.0, 0.06);
     assert!(empty.onsets.is_empty());
 
     let sample_rate = 44_100u32;
     let samples = synthetic_drum_bar(sample_rate);
-    let unquantized = detect_onsets(&samples, sample_rate, 0.0, 0, OnsetOptions::default());
+    let unquantized = fallback(&samples, sample_rate as f64, 0.0, 0.0, 1.0, 0.06);
     assert!(unquantized
         .onsets
         .iter()
@@ -599,19 +695,72 @@ fn onset_detection_handles_empty_audio_and_auto_bpm() {
 #[test]
 fn wasm_onset_export_validates_arguments() {
     let bad: serde_json::Value =
-        serde_json::from_str(&detect_onsets_json(&[], 44_100, 120.0, 4)).expect("valid JSON");
+        serde_json::from_str(&detect_onsets_json(&[], 44_100.0, 120.0, 4.0)).expect("valid JSON");
     assert_eq!(bad["ok"], false);
     assert_eq!(bad["error"]["code"], "EMPTY_AUDIO");
 
     let bad_rate: serde_json::Value =
-        serde_json::from_str(&transcribe_to_json(&[0.0; 100], 100, 120.0, 4)).expect("valid JSON");
+        serde_json::from_str(&detect_onsets_json(&[0.0; 100], 100.0, 120.0, 4.0))
+            .expect("valid JSON");
     assert_eq!(bad_rate["ok"], false);
     assert_eq!(bad_rate["error"]["code"], "INVALID_SAMPLE_RATE");
 
+    let bad_bpm: serde_json::Value =
+        serde_json::from_str(&detect_onsets_json(&[0.0; 100], 44_100.0, 500.0, 4.0))
+            .expect("valid JSON");
+    assert_eq!(bad_bpm["error"]["code"], "INVALID_BPM");
+
+    let bad_steps: serde_json::Value =
+        serde_json::from_str(&detect_onsets_json(&[0.0; 100], 44_100.0, 120.0, 65.0))
+            .expect("valid JSON");
+    assert_eq!(bad_steps["error"]["code"], "INVALID_SUBDIVISION");
+
     let samples = synthetic_drum_bar(44_100);
     let ok: serde_json::Value =
-        serde_json::from_str(&detect_onsets_json(&samples, 44_100, 120.0, 4)).expect("valid JSON");
+        serde_json::from_str(&detect_onsets_json(&samples, 44_100.0, 120.0, 4.0))
+            .expect("valid JSON");
     assert_eq!(ok["ok"], true);
     assert_eq!(ok["data"]["experimental"], true);
     assert!(ok["data"]["onsets"].is_array());
+}
+
+#[test]
+fn wasm_param_onset_export_matches_core_fallback() {
+    let samples = synthetic_drum_bar(44_100);
+    let native = fallback(&samples, 44_100.0, 0.0, 4.0, 2.5, 0.12);
+    let response: serde_json::Value = serde_json::from_str(&detect_onsets_params_json(
+        &samples, 44_100.0, 0.0, 4.0, 2.5, 0.12,
+    ))
+    .expect("valid JSON");
+    assert_eq!(response["ok"], true);
+    let data = &response["data"];
+    assert_eq!(data["experimental"], native.experimental);
+    assert_eq!(data["warning"], native.warning);
+    assert_eq!(
+        data["onsets"].as_array().expect("onsets").len(),
+        native.onsets.len()
+    );
+    assert_eq!(data["estimated_bpm"].as_f64(), native.estimated_bpm);
+    assert_eq!(data["analyzed_sec"].as_f64(), Some(native.analyzed_sec));
+    assert_eq!(data["sample_rate"].as_f64(), Some(native.sample_rate));
+    for (api, expected) in data["onsets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(&native.onsets)
+    {
+        assert_eq!(api["time_sec"].as_f64(), Some(expected.time_sec));
+        assert_eq!(api["pad"].as_str(), Some(expected.pad.as_str()));
+        assert_eq!(api["velocity"].as_f64(), Some(expected.velocity));
+        assert_eq!(api["strength"].as_f64(), Some(expected.strength));
+    }
+    // The 4-argument compatibility export uses the worker's historical defaults.
+    let legacy: serde_json::Value =
+        serde_json::from_str(&detect_onsets_json(&samples, 44_100.0, 0.0, 4.0))
+            .expect("valid JSON");
+    let default_native = fallback(&samples, 44_100.0, 0.0, 4.0, 1.0, 0.06);
+    assert_eq!(
+        legacy["data"]["onsets"].as_array().unwrap().len(),
+        default_native.onsets.len()
+    );
 }

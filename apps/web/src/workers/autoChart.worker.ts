@@ -6,6 +6,7 @@ import {
   DRUM_MODEL_DEFAULT_THRESHOLD,
   DRUM_MODEL_FPS,
   DRUM_MODEL_KEY_COUNT,
+  DRUM_MODEL_PEAK_RADIUS_FRAMES,
   collapseHiHatConflicts,
   estimateDownbeatOrigin,
   estimateDrumGrid,
@@ -109,6 +110,32 @@ interface WasmModule {
     bpm: number,
     stepsPerBeat: number,
   ) => string;
+  /** Newer velokit-dsp builds also accept the sanitized sensitivity and minimum gap. */
+  detect_onsets_params_json?: (
+    samples: Float32Array,
+    sampleRate: number,
+    bpm: number,
+    stepsPerBeat: number,
+    sensitivity: number,
+    minGapSec: number,
+  ) => string;
+  /** Newer builds route the model post-processing through velokit-core as well. */
+  pick_drum_model_hits_json?: (
+    probs: Float32Array,
+    vels: Float32Array,
+    frames: number,
+    threshold: number,
+    minGapSec: number,
+    peakRadiusFrames: number,
+  ) => string;
+  finalize_model_hits_json?: (
+    hitsJson: string,
+    durationSec: number,
+    sampleRate: number,
+    bpm: number,
+    stepsPerBeat: number,
+    minGapSec: number,
+  ) => string;
 }
 
 let wasmModulePromise: Promise<WasmModule | null> | null = null;
@@ -146,12 +173,22 @@ const VALID_PADS = new Set<string>([
 
 function runWasmAnalysis(request: AutoChartRequest, wasm: WasmModule): AutoChartResult | null {
   try {
-    const raw = wasm.detect_onsets_json(
-      request.samples,
-      request.sampleRate,
-      request.bpm,
-      request.stepsPerBeat,
-    );
+    const raw =
+      typeof wasm.detect_onsets_params_json === "function"
+        ? wasm.detect_onsets_params_json(
+            request.samples,
+            request.sampleRate,
+            request.bpm,
+            request.stepsPerBeat,
+            request.sensitivity,
+            request.minGapSec,
+          )
+        : wasm.detect_onsets_json(
+            request.samples,
+            request.sampleRate,
+            request.bpm,
+            request.stepsPerBeat,
+          );
     const envelope = JSON.parse(raw) as WasmEnvelope;
     if (!envelope.ok || !envelope.data || !Array.isArray(envelope.data.onsets)) return null;
     const data = envelope.data;
@@ -193,8 +230,92 @@ function runWasmAnalysis(request: AutoChartRequest, wasm: WasmModule): AutoChart
   }
 }
 
+/** Normalizes the Rust model-result envelope; returns null for malformed payloads. */
+function decodeWasmModelResult(
+  raw: string,
+  durationSec: number,
+  sampleRate: number,
+): AutoChartResult | null {
+  try {
+    const envelope = JSON.parse(raw) as { ok?: boolean; data?: Partial<AutoChartResult> };
+    if (!envelope.ok || !envelope.data) return null;
+    const data = envelope.data;
+    const rawOnsets = data.onsets;
+    if (!Array.isArray(rawOnsets)) return null;
+    const onsets: AutoChartOnset[] = [];
+    for (const onset of rawOnsets) {
+      if (!onset || typeof onset !== "object") continue;
+      const { timeSec, pad, velocity, strength } = onset as Partial<AutoChartOnset>;
+      if (
+        typeof timeSec !== "number" ||
+        !Number.isFinite(timeSec) ||
+        typeof pad !== "string" ||
+        !VALID_PADS.has(pad)
+      ) {
+        continue;
+      }
+      onsets.push({
+        timeSec: Math.max(0, timeSec),
+        pad: pad as DrumPadId,
+        velocity: typeof velocity === "number" ? velocity : 0.65,
+        strength: typeof strength === "number" ? strength : 0.5,
+      });
+    }
+    return {
+      engine: "model",
+      experimental: true,
+      warning: typeof data.warning === "string" ? data.warning : MODEL_WARNING,
+      onsets,
+      estimatedBpm:
+        typeof data.estimatedBpm === "number" && Number.isFinite(data.estimatedBpm)
+          ? data.estimatedBpm
+          : null,
+      gridOriginSec:
+        typeof data.gridOriginSec === "number" && Number.isFinite(data.gridOriginSec)
+          ? data.gridOriginSec
+          : null,
+      analyzedSec:
+        typeof data.analyzedSec === "number" ? data.analyzedSec : Math.round(durationSec * 100) / 100,
+      frameSize: 0,
+      hopSize: Math.round(1000 / MODEL_FPS),
+      sampleRate,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function decodeWasmModelHits(raw: string): DrumModelHit[] | null {
+  try {
+    const envelope = JSON.parse(raw) as { ok?: boolean; data?: unknown };
+    if (!envelope.ok || !Array.isArray(envelope.data)) return null;
+    const hits: DrumModelHit[] = [];
+    for (const hit of envelope.data) {
+      if (!hit || typeof hit !== "object") continue;
+      const { timeSec, pad, velocity, strength } = hit as Partial<DrumModelHit>;
+      if (
+        typeof timeSec !== "number" ||
+        !Number.isFinite(timeSec) ||
+        typeof pad !== "string" ||
+        !VALID_PADS.has(pad)
+      ) {
+        continue;
+      }
+      hits.push({
+        timeSec,
+        pad: pad as DrumPadId,
+        velocity: typeof velocity === "number" ? velocity : 0.65,
+        strength: typeof strength === "number" ? strength : 0.5,
+      });
+    }
+    return hits;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Pure TypeScript fallback (mirrors crates/velokit-dsp/src/onset.rs)
+// Pure TypeScript fallback (mirrors crates/velokit-core/src/auto_chart.rs)
 // ---------------------------------------------------------------------------
 
 function fft(re: Float32Array, im: Float32Array): void {
@@ -734,6 +855,12 @@ async function runModelAnalysis(
   const windows = buildModelWindows(durationSec);
   if (windows.length === 0) return null;
 
+  // Hit picking and result finalization run in velokit-core when the optional WASM
+  // bundle is present; the TypeScript implementations below stay as the offline mirror.
+  const wasm = await loadWasmModule();
+  const wasmPick = wasm?.pick_drum_model_hits_json;
+  const wasmFinalize = wasm?.finalize_model_hits_json;
+
   const collected: DrumModelHit[] = [];
   for (let index = 0; index < windows.length; index += 1) {
     const window = windows[index]!;
@@ -780,10 +907,29 @@ async function runModelAnalysis(
         Math.floor(vels.length / DRUM_MODEL_KEY_COUNT),
       );
       if (resultFrames < 1) continue;
-      const localHits = pickDrumModelHits(probs, vels, resultFrames, {
-        threshold,
-        minGapSec: request.minGapSec,
-      });
+      let localHits: DrumModelHit[] | null = null;
+      if (wasmPick) {
+        try {
+          localHits = decodeWasmModelHits(
+            wasmPick(
+              probs,
+              vels,
+              resultFrames,
+              threshold,
+              request.minGapSec,
+              DRUM_MODEL_PEAK_RADIUS_FRAMES,
+            ),
+          );
+        } catch {
+          localHits = null;
+        }
+      }
+      if (!localHits) {
+        localHits = pickDrumModelHits(probs, vels, resultFrames, {
+          threshold,
+          minGapSec: request.minGapSec,
+        });
+      }
       for (const hit of localHits) {
         const timeSec = segStartSec + hit.timeSec;
         const inFinalTail = window.winEnd >= durationSec - 1e-6;
@@ -802,6 +948,30 @@ async function runModelAnalysis(
       outputs.kit_vel?.dispose?.();
       outputs.drum?.dispose?.();
       outputs.vel?.dispose?.();
+    }
+  }
+
+  if (wasmFinalize) {
+    let finalized: AutoChartResult | null = null;
+    try {
+      finalized = decodeWasmModelResult(
+        wasmFinalize(
+          JSON.stringify(collected),
+          durationSec,
+          inRate,
+          request.bpm,
+          request.stepsPerBeat,
+          request.minGapSec,
+        ),
+        durationSec,
+        inRate,
+      );
+    } catch {
+      finalized = null;
+    }
+    if (finalized) {
+      onProgress(0.98, "Analysis complete");
+      return finalized;
     }
   }
 

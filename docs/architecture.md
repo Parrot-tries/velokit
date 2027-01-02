@@ -8,8 +8,14 @@ model, rendering strategy, persistence, MIDI, the auto-chart pipeline and the bu
 ```
 packages/chart-schema   Pure TypeScript contract: types, Zod schema, validators, timing math,
                         starter grooves, schema tests. Consumed as source via transpilePackages.
-crates/velokit-dsp      Rust crate: schema mirror, validation, Standard MIDI File import,
-                        experimental onset detector, wasm-bindgen JSON-envelope exports.
+crates/velokit-core     Rust domain core and single source of truth: schema, JS numeric
+                        compatibility, timing, judging, song parts, coach, starter grooves,
+                        storage, Standard MIDI File import, count-in, MIDI bridge, auto-chart
+                        post-processing and the Dettato model glue.
+crates/velokit-dsp      Thin native/WASM boundary: re-exports velokit-core, adds JSON-envelope
+                        wasm-bindgen exports and the browser storage adapter.
+tools/parity            esbuild harness that bundles live TypeScript modules and writes oracle
+                        fixtures consumed by the Rust parity tests and WASM tests.
 apps/web                Next.js 16 App Router client. All audio, rendering, storage, modals,
                         editor, worker and routes live here.
 ```
@@ -377,6 +383,13 @@ Practice sessions are saved when playback stops or ends if at least one note was
 score, accuracy, counts, combo, bias averages, stray presses, speed and timestamps. Writes are
 best-effort during practice so a full quota never interrupts playing.
 
+The same state machine is implemented in `crates/velokit-core/src/storage.rs` and exposed to the
+browser by `WasmVeloKitStorage` (`crates/velokit-dsp/src/wasm_storage.rs`) with `getItem`/`setItem`/
+`removeItem` callbacks. `WasmStorageAdapter` (`apps/web/src/wasm/velokitCore.ts`) mirrors the
+`VeloKitStorage` API, returning the same values and reconstructing errors with their original name,
+message and Zod issues. `wasmStorage.test.ts` replays all generated storage scenarios through the
+WASM adapter and checks the backing store byte for byte against the TypeScript class.
+
 ## 8. MIDI (`apps/web/src/engine/MidiBridge.ts`)
 
 `MidiBridge` lazily requests `navigator.requestMIDIAccess({ sysex: false })` from a user gesture,
@@ -396,16 +409,22 @@ calibration wizard and MIDI Learn modal show these inline and keyboard control s
 
 Two independent parsers implement the same rules:
 
-- `apps/web/src/engine/midiFile.ts` (pure TypeScript, used by `/play`)
-- `crates/velokit-dsp/src/midi.rs` (Rust, exposed natively and through `midi_to_chart_json`)
+- `apps/web/src/engine/midiFile.ts` (pure TypeScript, offline fallback used by `/play`)
+- `crates/velokit-core/src/midi_file.rs` (Rust, re-exported by `velokit-dsp`, exposed through
+  `midi_to_chart_json`)
 
 They parse Standard MIDI Files Format 0/1 (Format 2 rejected), PPQN timing (SMPTE rejected), running
 status, VLQ deltas, tempo meta events (with accumulation across tempo changes), time signatures and
 channel-10 note-ons; velocity-0 note-ons count as note-offs. Notes map to pads through the General
 MIDI percussion map, same-tick collisions are resolved deterministically, duration is the last hit
 plus a trailing tail, and the result is validated against the Chart v1 contract. Errors carry typed
-codes (`MidiError` / `MidiImportError`) such as `TRUNCATED`, `INVALID_VLQ`, `TEMPO_RANGE`,
-`NO_PERCUSSION`, `TOO_MANY_NOTES`. Imported charts are saved to local storage as custom charts.
+codes (`MidiImportError`) such as `TRUNCATED`, `INVALID_VLQ`, `TEMPO_RANGE`, `NO_PERCUSSION`,
+`TOO_MANY_NOTES`; the WASM envelope carries the same code and message, and
+`importMidiWithWasm` rethrows a typed `MidiImportError`. `/play` calls `preloadVelokitCore()` and
+prefers the Rust parser, falling back to the TypeScript parser only when the WASM package is absent.
+Imported charts are saved to local storage as custom charts. The parity suite
+(`crates/velokit-core/tests/midi_parity.rs`) and `wasmCore.test.ts` pin all generated cases across the
+native and WASM boundaries.
 
 ## 10. Auto-chart pipeline
 
@@ -434,6 +453,8 @@ between runs so the model stays warm in memory.
    37–40 snare; 42/44 closed hat; 46 open hat; 41/43 floor tom; 45/47 mid tom; 48/50 high tom; 49/57
    crash left; 52/55 crash right; 51/53/59 ride; other GM keys ignored) and non-maximum-suppresses
    per pad so keys like 38 and 40 collapse into one hit. Velocity = `0.3 + 0.7 × kit_vel`.
+   When the WASM package exposes `pick_drum_model_hits_json`, the worker routes this step through
+   `velokit_core::drum_model::pick_drum_model_hits` and falls back to the TypeScript mirror otherwise.
 5. Hits are clipped to each window's kept region, merged across seams with a per-pad strength NMS at
    `minGapSec`, and closed/open hi-hat hits within 35 ms collapse to the stronger one
    (`collapseHiHatConflicts`). Tempo is estimated from the hit pulse train (10 ms bins, harmonic
@@ -444,8 +465,11 @@ between runs so the model stays warm in memory.
    metronome follow the song instead of the blank template's 100 BPM. A BPM typed into Tempo is
    kept as entered.
 6. Result: `engine: "model"`, `analyzedSec` = full song duration, `hopSize: 20` (ms). The worker
-   reports progress per window. If the ORT module, model fetch or session fails, the worker falls
-   through to the WASM detector and then the TypeScript mirror below.
+   reports progress per window. When `finalize_model_hits_json` is present, the cross-window
+   suppression, hi-hat conflict collapse, tempo/downbeat estimation, phase quantization and result assembly run
+   in `velokit_core::auto_chart::finalize_model_analysis` and the worker decodes the returned result
+   envelope; the TypeScript path remains the offline mirror. If the ORT module, model fetch or
+   session fails, the worker falls through to the WASM detector and then the TypeScript mirror below.
 7. Saved-chart marker: when model hits are applied (`markModelAutoChart`), localStorage records
    `velokit:auto-chart-model:<chartId> = 1`. On a Studio link import, a saved chart with that
    marker reopens from cache as before; a saved chart without it (created by the old flux
@@ -458,8 +482,10 @@ between runs so the model stays warm in memory.
 
 ### 10.2 Fallback detectors
 
-The worker tries `/wasm/velokit_dsp.js` and calls `detect_onsets_json`. If the WASM package is missing
-or returns an error envelope, it runs the pure-TypeScript FFT mirror:
+The worker tries `/wasm/velokit_dsp.js` and calls `detect_onsets_params_json` with the sanitized
+`(sensitivity, minGapSec)` from the request, falling back to the four-argument `detect_onsets_json`
+on older packages. If the WASM package is missing or returns an error envelope, it runs the
+pure-TypeScript FFT mirror:
 
 1. Frame size 1024 (2048 if sample rate ≥ 64 kHz), hop = frame/4, Hann window.
 2. Radix-2 FFT per frame; magnitude spectrum.
@@ -486,7 +512,10 @@ or returns an error envelope, it runs the pure-TypeScript FFT mirror:
     `(slot, pad)`.
 
 The Rust fallback applies its own phase quantization when `stepsPerBeat > 0`; the worker no longer
-quantizes WASM output a second time. The worker posts bounded progress updates and finishes with
+quantizes WASM output a second time. The Rust core also owns request sanitization, window planning,
+cross-window suppression, model finalization and the worker pipeline's result decoding
+(`crates/velokit-core/src/auto_chart.rs`), all pinned by `auto_chart_parity.rs` against fixtures from
+the live worker. The worker posts bounded progress updates and finishes with
 `{ type: "result", result }` where `result.experimental === true` and `result.warning` carries the
 explicit approximate-transcription notice. `/studio` decodes files locally with `OfflineAudioContext`
 (48 kHz working rate for analysis), sends the full decoded mono buffer (no 180 s cap), extracts up to
@@ -507,32 +536,69 @@ Every mutation builds a candidate chart and runs `validateChart`; invalid edits 
 error and leave state untouched. Selecting a note exposes pad, sticking, time (with grid nudge
 buttons and ←/→ keys), velocity, accent and delete (Delete/Backspace).
 
-## 12. Rust crate (`crates/velokit-dsp`)
+## 12. Rust crates (`crates/velokit-core`, `crates/velokit-dsp`)
 
-Modules:
+`velokit-core` owns the domain logic. Modules:
 
 - `schema.rs` — serde mirror of the Chart v1 types, pad registry defaults, limits and default
   mappings.
-- `validate.rs` — structural + semantic validation producing `ValidationReport { valid, errors }`
-  and `validate_json` distinguishing parse errors from invalid charts.
-- `midi.rs` — SMF parser and `midi_to_chart` returning `Result<Chart, MidiError>`.
-- `onset.rs` — Hann STFT spectral flux, adaptive peak picking with local medians, spectral-flatness
-  percussion gate, normalized-band pad classification, autocorrelation tempo estimation, grid
-  quantization, `transcribe_to_json`.
-- `wasm.rs` — three `#[wasm_bindgen]` exports returning JSON envelopes: `validate_chart_json`,
-  `midi_to_chart_json`, `detect_onsets_json`. Invalid arguments produce structured errors
-  (`INVALID_SAMPLE_RATE`, `EMPTY_AUDIO`, `INVALID_BPM`, …) rather than panics.
+- `jsnum.rs` — JavaScript-compatible `Math.round`, `toFixed` and JSON number formatting/parsing
+  (`serde_json` runs with `preserve_order` and `float_roundtrip`).
+- `validate.rs` / `validators.rs` — Zod-compatible parsing and ordered issue generation
+  (structural, semantic, overlap and duplicate rules), normalization (`normalize_chart`, beat map),
+  `validate_chart` returning the full `ValidationResult { valid, chart, errors, normalized }`,
+  chart JSON serialization, beat/time conversion, snapping, beat grid and timeline grid.
+- `starter.rs` — the four starter groove fixtures, cloning and blurb lookup.
+- `hit_detector.rs` — judging windows, stray presses, auto-miss, loop re-arm, summaries and bias.
+- `song_parts.rs` — strum grouping, bar-aligned parts, per-drum step grids.
+- `coach.rs` — chord naming, active-block index, part chips, Coach states.
+- `midi_file.rs` — SMF 0/1 parser and `import_midi` returning `Result<Chart, MidiImportError>` with
+  typed codes and messages.
+- `midi_bridge.rs` — MIDI note/velocity normalization, mapping resolution, lag/jitter statistics,
+  learning mode and bounded monitor.
+- `storage.rs` — `StorageStateV1`, defaults, v0 migration, `VeloKitStorage` over a `KeyValueStorage`
+  trait with injectable clock, custom charts, history and export/import.
+- `count_in.rs` — count-in scheduling and beat alignment helpers.
+- `drum_model.rs` — GM-key-to-pad mapping, velocity mapping, per-key peak picking, per-pad NMS and
+  hi-hat conflict collapse.
+- `auto_chart_post.rs` — onset merge, phase quantization, beat grid / downbeat alignment, tempo
+  application, model markers and tempo estimation helpers.
+- `auto_chart.rs` — request sanitization, fallback spectral-flux detector (Hann STFT, band flux,
+  adaptive peaks, flatness percussion gate, classification, tempo estimation, quantization), model
+  window planning, cross-window suppression, model finalization, WASM result decoding and worker
+  pipeline messages.
 
-The crate forbids `unwrap()` on parsing paths, compiles clean under
-`cargo clippy --workspace --all-targets -- -D warnings`, and is formatted with `cargo fmt`.
+Each module has a generated TypeScript-oracle fixture suite under `crates/velokit-core/tests/`
+(`parity.rs`, `domain_parity.rs`, `model_parity.rs`, `midi_parity.rs`, `count_in_midi_parity.rs`,
+`storage_parity.rs`, `auto_chart_parity.rs`), produced by the harness in `tools/parity/`.
+
+`velokit-dsp` re-exports `velokit_core` and is the boundary:
+
+- `wasm.rs` — `#[wasm_bindgen]` exports returning JSON `{ok, data}` / `{ok:false, error}` envelopes:
+  `validate_chart_json` (full `ValidationResult`), `parse_chart_json` (Zod-ordered parse issues),
+  `midi_to_chart_json` (typed error code and message), `detect_onsets_json`,
+  `detect_onsets_params_json`, `pick_drum_model_hits_json`, `finalize_model_hits_json`. Invalid
+  arguments produce structured errors (`INVALID_SAMPLE_RATE`, `EMPTY_AUDIO`, `INVALID_BPM`, …)
+  rather than panics.
+- `wasm_storage.rs` (wasm32 only) — `WasmVeloKitStorage`, a `#[wasm_bindgen]` stateful wrapper around
+  `VeloKitStorage` using JS storage callbacks and a clock callback.
+- `apps/web/src/wasm/velokitCore.ts` — typed loader (`loadVelokitCore` / `preloadVelokitCore`),
+  envelope unwrapping, `WasmStorageAdapter`, `validateChartWithWasm`, `parseChartWithWasm` and
+  `importMidiWithWasm` (rethrows `MidiImportError`).
+
+The crates forbid `unwrap()` on parsing paths, compile clean under
+`cargo clippy --workspace --all-targets -- -D warnings`, and are formatted with `cargo fmt`.
 
 ## 13. Build and asset pipeline
 
 - `apps/web/scripts/build-worklets.mjs` bundles the worklet with esbuild (IIFE, ES2022, browser
   platform) into `public/worklets/clock-engine.worklet.js`; it runs on `predev` and `prebuild`.
 - `packages/chart-schema` builds declaration-only output into `dist/` with `tsc -p tsconfig.build.json`.
-- `pnpm wasm:build` runs `wasm-pack build crates/velokit-dsp --target web --out-dir pkg --release`
-  followed by `scripts/copy-wasm.mjs`, which copies `pkg/` into `apps/web/public/wasm/`. Both
+- `pnpm wasm:build` runs `scripts/build-wasm.mjs`: it uses `wasm-pack build crates/velokit-dsp
+  --target web --out-dir pkg --release` when `wasm-pack` is on PATH, otherwise
+  `cargo build -p velokit-dsp --target wasm32-unknown-unknown --release` plus
+  `wasm-bindgen --target web --out-dir crates/velokit-dsp/pkg`; it then runs
+  `scripts/copy-wasm.mjs`, which copies `pkg/` into `apps/web/public/wasm/`. Both output
   directories are git-ignored.
 - `next.config.ts` adds COOP/COEP/CORP only when `VELOKIT_ENABLE_SAB=1`; always sends `nosniff`,
   referrer policy, `X-Frame-Options: SAMEORIGIN` and a permissions policy that allows MIDI for self
@@ -550,7 +616,10 @@ The crate forbids `unwrap()` on parsing paths, compiles clean under
 | Song parts | `apps/web/src/__tests__/songParts.test.ts` | `m:ss` formatting, strum grouping and snap lookup, bar-aligned part split, timestamped boundaries, per-drum step grids, note coverage across all starter grooves, tom-fill roles |
 | Coach | `apps/web/src/__tests__/coach.test.ts` | Chord naming, active-block index, part chips, ready/count-in/waiting/now/paused/done/empty Coach states |
 | Storage | `apps/web/src/__tests__/Storage.test.ts` | Defaults, validation, v0 migration, calibration, settings, charts, history limits, backup round-trip |
-| Rust DSP | `crates/velokit-dsp/tests/dsp_tests.rs` | Schema serde round-trips, validation parity, MIDI parsing edge cases, onset detection on synthetic audio, quantization, WASM JSON envelopes |
+| WASM clients | `apps/web/src/__tests__/wasmCore.test.ts`, `wasmStorage.test.ts` | Full validation/MIDI fixture parity through the WASM boundary, typed MIDI errors, storage scenario replay with byte-identical backing store and reconstructed errors |
+| Rust core parity | `crates/velokit-core/tests/*.rs` | Generated TypeScript-oracle fixtures for schema/validation, JS numerics, timing, judging, song parts, coach, starter grooves, MIDI import, MIDI bridge, storage migrations/scenarios, count-in, drum model, auto-chart post and auto-chart worker pipeline |
+| Rust DSP | `crates/velokit-dsp/tests/dsp_tests.rs` | Schema serde round-trips, shared-core validation and MIDI behavior, onset detection on synthetic audio, quantization, WASM JSON envelopes |
+| Parity harness | `tools/parity/` | esbuild bundles of live TS modules used to generate and re-check fixtures for the Rust suites and WASM adapters |
 | Browser | `apps/web/e2e/*.spec.ts` | Landing, play URL state, keyboard trigger, telemetry drawer, studio timeline + save, calibration wizard save, live playback + worklet telemetry + A-B loop wrap, local WAV decode + worker fallback + apply hits, strum view + recorded kit status/credit, Song map parts/grids, Space strum scoring, part looping + `view=highway` state |
 
 ## 15. Known limits and residual risks

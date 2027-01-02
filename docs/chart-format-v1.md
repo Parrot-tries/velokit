@@ -4,9 +4,11 @@ A VeloKit chart is a single JSON document that fully describes one playable piec
 reference, tempo map, kit and MIDI mappings, and a time-ordered list of drum hits. The same contract is
 enforced in three places:
 
-- `packages/chart-schema` (TypeScript + Zod) — used by the editor, Play page, MIDI import and storage.
-- `crates/velokit-dsp` (Rust + serde) — used for native validation and the WASM exports.
-- `Storage.ts` — every persisted custom chart is validated through the Zod schema before saving.
+- `packages/chart-schema` (TypeScript + Zod) — used by the editor, Play page and storage fallback.
+- `crates/velokit-core` (Rust + serde) — the behavioral mirror used natively and through the
+  `crates/velokit-dsp` WASM exports (`validate_chart_json`, `parse_chart_json`, `midi_to_chart_json`).
+- `Storage.ts` — every persisted custom chart is validated through the Zod schema before saving;
+  `WasmVeloKitStorage` runs the identical validation in Rust when the WASM package is present.
 
 File extension: `.velokit.json`. Encoding: UTF-8 JSON. Export is canonical: keys in schema order, notes
 sorted, two-space indentation, trailing newline (`chartToJson`).
@@ -250,17 +252,22 @@ TypeScript (`validateChart` returns `{ valid, chart, errors, normalized }`, erro
 - `DUPLICATE_NOTE_ID` — repeated `id` in `notes`.
 - `NOTE_OVERLAP` — same-pad notes closer than 12 ms; message includes the gap in ms.
 
-Rust (`validate_json` / `validate_chart_json`) returns the same categories with these codes:
-`INVALID_ID`, `EMPTY_TEXT`, `TEXT_TOO_LONG`, `NON_FINITE`, `UNSUPPORTED_SCHEMA_VERSION`,
-`DURATION_RANGE`, `OFFSET_RANGE`, `URL_TOO_LONG`, `URL_SCHEME`, `MISSING_AUDIO_URL`, `BPM_RANGE`,
-`TIME_SIGNATURE`, `TOO_MANY_TEMPO_CHANGES`, `NEGATIVE_TIME`, `TEMPO_AFTER_END`, `UNSORTED_TEMPO`,
-`MISSING_KIT_MAPPING`, `INVALID_MIDI_NOTE`, `TOO_MANY_NOTES`, `INVALID_NOTE_ID`,
-`DUPLICATE_NOTE_ID`, `NOTE_AFTER_END`, `VELOCITY_RANGE`, `NOTE_OVERLAP`. Both implementations accept
-stacked notes on different pads and reject case-sensitive mismatches in pad ids and modes.
+Rust (`velokit_core::validators::validate_chart` / WASM `validate_chart_json`) returns the same
+`{ valid, chart, errors, normalized }` shape, the same issue ordering and the same messages. Zod
+issue codes are upper-cased (`CUSTOM`, `INVALID_ENUM_VALUE`, `INVALID_LITERAL`, `INVALID_STRING`,
+`INVALID_TYPE`, `INVALID_UNION`, `TOO_BIG`, `TOO_SMALL`, `UNRECOGNIZED_KEYS`), followed by
+`DUPLICATE_NOTE_ID` and `NOTE_OVERLAP` when the schema pass succeeds. Both implementations accept
+stacked notes on different pads and reject case-sensitive mismatches in pad ids and modes, and the
+`MidiMappingSchema` transform aborts parent refinement when only dirty. Among the cross-field rules
+are title/artist/license trimming and length, URL scheme and length ordering, tempo range and
+signature checks, tempo-change ordering/bounds, note id uniqueness, note end bounds, per-note
+velocity range and same-pad 12 ms overlap.
 
-`validate_json` distinguishes a JSON parse failure from an invalid chart: parse failures return
-`{ "ok": false, "error": { "code": "INVALID_JSON", ... } }` at the WASM boundary, while invalid charts
-return `{ "ok": true, "data": { "valid": false, "errors": [...] } }`.
+`parse_chart_json` returns the raw parser-level Zod-ordered issues (lowercase codes, dotted paths,
+`(root)` for the root) as `{ ok: true, data: { valid: false, errors: [...] } }` on failure and the
+parsed chart on success. Malformed JSON produces `{ "ok": false, "error": { "code":
+"INVALID_JSON", ... } }`; invalid charts through `validate_chart_json` return `{ "ok": true,
+"data": { "valid": false, "chart": null, "errors": [...], "normalized": false } }`.
 
 ## 9. Importing and exporting
 
@@ -269,9 +276,11 @@ return `{ "ok": true, "data": { "valid": false, "errors": [...] } }`.
   header and the timeline editor toolbar.
 - **MIDI import:** `/play` → "Import MIDI" parses `.mid`/`.midi` (Format 0/1, PPQN, channel 10) into a
   Chart v1 with `audio.mode: "synth"`, General MIDI mapping, accumulated tempo changes, and the
-  default 4/4 signature unless a time-signature meta event is present. The import is saved as a custom
-  chart. Errors (truncated data, invalid VLQ, SMPTE timing, tempo out of range, no percussion notes,
-  too many notes, > 1 hour) are reported inline.
+  default 4/4 signature unless a time-signature meta event is present. The page prefers the Rust
+  `midi_to_chart_json` WASM export and falls back to the TypeScript parser. The import is saved as a
+  custom chart. Errors (truncated data, invalid VLQ, SMPTE timing, tempo out of range, no percussion
+  notes, too many notes, > 1 hour) carry the same typed codes (`TOO_SHORT`, `INVALID_HEADER`, …) and
+  messages from both parsers and are reported inline.
 - **Storage:** custom charts are kept in `localStorage` under `velokit.state.v1` in a list capped at
   100 entries. Saving is an upsert by `id` and sets `activeChartId`.
 

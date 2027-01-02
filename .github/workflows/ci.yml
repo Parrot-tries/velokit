@@ -21,6 +21,7 @@ env:
 jobs:
   web:
     name: Web — typecheck, unit tests, build, e2e
+    needs: wasm
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -40,10 +41,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Download WASM package
+        uses: actions/download-artifact@v4
+        with:
+          name: velokit-dsp-wasm
+          path: apps/web/public/wasm
+
       - name: Typecheck workspace
         run: pnpm -r typecheck
 
-      - name: Unit tests (schema, hit detector, storage)
+      - name: Unit tests (schema, hit detector, storage, WASM adapters)
         run: pnpm -r test
 
       - name: Build (worklets + chart-schema declarations + Next.js)
@@ -91,7 +98,7 @@ jobs:
         run: cargo test --workspace
 
   wasm:
-    name: WASM — wasm-pack build + copy
+    name: WASM — velokit-dsp build + copy
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

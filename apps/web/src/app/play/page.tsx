@@ -36,6 +36,7 @@ import {
 } from "@/engine/HitDetector";
 import { MidiBridge, midiBridge, type MidiBridgeState } from "@/engine/MidiBridge";
 import { parseMidiFile } from "@/engine/midiFile";
+import { importMidiWithWasm, preloadVelokitCore } from "@/wasm/velokitCore";
 import {
   VeloKitStorage,
   createDefaultSettings,
@@ -991,8 +992,14 @@ function PlayStudio() {
       const title = file.name.replace(/\.(mid|midi)$/i, "");
       void file
         .arrayBuffer()
-        .then((buffer) => {
-          const parsed = parseMidiFile(new Uint8Array(buffer), title);
+        .then(async (buffer) => {
+          const bytes = new Uint8Array(buffer);
+          const wasm = await preloadVelokitCore();
+          // Prefer the Rust core when its WASM package is present; the TypeScript
+          // parser stays as the offline fallback.
+          const parsed = wasm
+            ? importMidiWithWasm(wasm, bytes, title)
+            : parseMidiFile(bytes, title);
           storage.saveCustomChart(parsed);
           const refreshed = storage.getCustomCharts();
           resetForNewChart();

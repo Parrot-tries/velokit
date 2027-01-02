@@ -63,12 +63,12 @@ local server, runtime, yt-dlp helper and audio cache.
 
 ### Build the Windows app from source
 
-Requirements: Node.js >= 22, pnpm 12.30.1 (`pnpm.cmd` on PowerShell), and Rust with `wasm-pack`
-only if you want the WASM detector.
+Requirements: Node.js >= 22, pnpm 12.30.1 (`pnpm.cmd` on PowerShell), and Rust (with `wasm-pack`, or
+`wasm-bindgen-cli`) only if you want the Rust/WASM paths.
 
 ```bash
 pnpm install
-pnpm wasm:build                                # optional: Rust DSP -> WASM
+pnpm wasm:build                                # optional: Rust core + DSP -> WASM
 pnpm --filter @velokit/desktop fetch:ytdlp     # downloads yt-dlp.exe into apps/desktop/bin
 pnpm --filter @velokit/desktop dist            # builds web with SAB, stages runtime, builds Setup + Portable
 ```
@@ -117,10 +117,15 @@ traced server contains real files instead of pnpm junctions and can be copied in
   Runtime Web inside the Web Worker, in 28-second windows over the whole song. Hits map onto kick,
   snare, closed/open hi-hat, three toms, crash left/right and ride. Grid snapping is **off** by
   default so hits keep the recording's real timing. Raw onsets are never double-quantized.
-- **A real Rust crate.** `crates/velokit-dsp` validates charts, parses Standard MIDI files and keeps
-  an experimental spectral-flux onset detector with a broadband percussion gate as a fallback,
-  compiled natively for tests and to WebAssembly for the browser via `serde`, `serde_json` and
-  `wasm-bindgen`. The TypeScript worker mirrors the same gate as a second fallback.
+- **A real Rust core.** `crates/velokit-core` is the single source of truth for the Chart v1
+  contract, JavaScript-compatible numeric formatting, timing math, hit judging, song parts, the coach,
+  starter grooves, storage validation/migrations, Standard MIDI File import, count-in scheduling, MIDI
+  bridge mapping, auto-chart post-processing and the Dettato model glue. Each module is pinned to the
+  live TypeScript oracle by fixtures generated in `tools/parity/`. `crates/velokit-dsp` is the thin
+  native/WASM boundary: it re-exports the core and exposes JSON-envelope exports for chart validation
+  and parsing, MIDI import, the spectral-flux fallback detector, drum-model hit picking/finalization
+  and a stateful storage adapter. The auto-chart worker and `/play` MIDI import prefer the WASM path
+  and keep the TypeScript mirrors as offline fallbacks.
 - **Windows desktop app.** `apps/desktop` is an Electron shell that starts the traced Next.js server
   on a free localhost port, grants only MIDI permissions to that local origin and exposes a single
   `importYouTube(url)` bridge. The main process validates the link, runs the bundled `yt-dlp.exe` in
@@ -131,7 +136,7 @@ traced server contains real files instead of pnpm junctions and can be copied in
 ## Quick start
 
 Requirements: Node.js ≥ 22, pnpm ≥ 10 (the repo pins `pnpm@12.30.1`), and optionally Rust ≥ 1.75 with
-`wasm-pack` if you want the WASM DSP path.
+`wasm-pack` (or `wasm-bindgen-cli`) if you want the WASM paths.
 
 ```bash
 pnpm install
@@ -148,7 +153,7 @@ pnpm build                          # builds worklet bundle + Next.js app (and c
 pnpm -r typecheck                   # strict TypeScript across the workspace
 pnpm -r test                        # Vitest (schema, hit detector, storage, auto-chart post) + desktop node:test
 pnpm --filter @velokit/desktop test # desktop helper tests only (yt-dlp args, link validation, errors)
-cargo test --workspace              # Rust DSP tests
+cargo test --workspace              # Rust core parity tests + DSP tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 pnpm --filter web exec playwright install chromium   # once, for e2e
@@ -157,14 +162,16 @@ pnpm build && pnpm --filter web exec playwright test # Playwright smoke, playbac
 
 Auto-chart assets are committed under `apps/web/public/models/` (Dettato drum model + Apache-2.0
 licence and notice) and `apps/web/public/ort/` (ONNX Runtime Web WASM, staged by
-`apps/web/scripts/copy-ort.mjs` on `predev`/`prebuild`). The ONNX model runs first; optional WASM
-build supplies the fallback detector:
+`apps/web/scripts/copy-ort.mjs` on `predev`/`prebuild`). The ONNX model runs first; the optional WASM
+build supplies the Rust paths (detector fallback, model hit picking/finalization, MIDI import and the
+storage adapter):
 
 ```bash
-pnpm wasm:build                     # wasm-pack build + copy into apps/web/public/wasm
+pnpm wasm:build                     # wasm-pack (or cargo + wasm-bindgen) build + copy into apps/web/public/wasm
 ```
 
-Without `wasm-pack`, the same `pkg/` output can be produced with `cargo` + `wasm-bindgen-cli` (see
+`scripts/build-wasm.mjs` uses `wasm-pack` when it is on PATH and otherwise falls back to
+`cargo build -p velokit-dsp --target wasm32-unknown-unknown --release` plus `wasm-bindgen` (see
 [Troubleshooting](docs/troubleshooting.md#auto-chart-says-it-is-using-the-typescript-fallback)).
 The Playwright studio spec accepts `Dettato drum model`, `Rust WASM detector` or
 `pure-TypeScript fallback detector`, so the e2e suite passes even if the model files are missing.
@@ -231,15 +238,19 @@ velokit/
 │   ├── src/components/          HighwayCanvas, DrumKitSvg, TransportBar, TelemetryPanel,
 │   │                            CalibrationModal, MidiLearnModal, ChartTimelineEditor, ErrorBoundary
 │   ├── src/types/               velokit-desktop.d.ts (typed window.velokitDesktop bridge)
-│   ├── src/workers/             autoChart.worker.ts (WASM first, pure-TS FFT fallback, phase-snapped grid)
-│   ├── src/__tests__/           HitDetector, Storage, DrumSynth, songParts, coach, autoChartPost tests
+│   ├── src/wasm/                typed bridge over /wasm/velokit_dsp.js (validator, MIDI, storage adapter)
+│   ├── src/workers/             autoChart.worker.ts (model -> WASM -> pure-TS fallback, phase-snapped grid)
+│   ├── src/__tests__/           HitDetector, Storage, DrumSynth, songParts, coach, autoChartPost, WASM tests
 │   ├── e2e/                     Playwright smoke, playback + A-B loop, beginner/count-in, coach/strum, studio audio/worker specs
 │   └── scripts/build-worklets.mjs   esbuild bundle -> public/worklets/clock-engine.worklet.js
 ├── apps/desktop/                Electron shell for Windows: main.cjs, preload.cjs, lib/youtube.cjs,
 │                                scripts/fetch-ytdlp.mjs, scripts/prepare-runtime.mjs, assets/icon.ico
 ├── packages/chart-schema/       @velokit/chart-schema: types, Zod schema, validators, timing helpers, 4 starter grooves
-├── crates/velokit-dsp/          Rust DSP crate: schema, validate, midi, onset, wasm boundary
+├── crates/velokit-core/         Rust domain core: schema, JS numerics, timing, judging, storage, MIDI, auto-chart
+├── crates/velokit-dsp/          Rust/WASM boundary: re-exports core, JSON-envelope exports, storage adapter
+├── tools/parity/                esbuild harness + fixtures pinning the Rust core to the TypeScript oracle
 ├── docs/                        architecture.md, chart-format-v1.md, troubleshooting.md
+├── scripts/build-wasm.mjs       wasm-pack, or cargo + wasm-bindgen, into crates/velokit-dsp/pkg
 ├── scripts/copy-wasm.mjs        copies WASM pkg into apps/web/public/wasm
 └── .github/workflows/ci.yml     CI: web typecheck/test/build/e2e + Rust fmt/clippy/test + WASM build
 ```

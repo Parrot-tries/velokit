@@ -1,0 +1,17 @@
+[package]
+name = "velokit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "VeloKit domain core in Rust: Chart v1 contract, validation, timing, judging, song map, auto-chart post-processing and storage."
+
+[lib]
+name = "velokit_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
+url = "2"
