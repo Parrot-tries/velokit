@@ -92,9 +92,9 @@ const ARCHITECTURE_HIGHLIGHTS = [
   },
   {
     number: "03",
-    title: "Learned drum transcription on-device, Rust DSP fallback",
+    title: "Learned drum transcription on-device, Rust core fallback",
     body:
-      "The auto-chart worker runs the Dettato drum-kit model (Apache-2.0) through ONNX Runtime Web in 28 s windows over the full song: kick, snare, hats, toms, crashes and ride at 50 fps, with raw timing kept by default. crates/velokit-dsp validates charts, parses MIDI and keeps a spectral-flux detector behind WASM and a pure-TypeScript mirror as fallbacks.",
+      "The auto-chart worker runs the Dettato drum-kit model (Apache-2.0) through ONNX Runtime Web in 28 s windows over the full song: kick, snare, hats, toms, crashes and ride at 50 fps, with raw timing kept by default. crates/velokit-core validates charts, parses MIDI, runs storage migrations and owns the auto-chart pipeline; crates/velokit-dsp exposes it to WASM, with a pure-TypeScript mirror kept as fallback.",
   },
   {
     number: "04",
@@ -146,7 +146,9 @@ const QUICK_START = [
 const MONOREPO_TREE = `apps/web/                Next.js 16 client, routes, worklets
 apps/desktop/            Electron shell, yt-dlp import, NSIS + portable exe
 packages/chart-schema/   Zod contract, timing math, CC0 grooves
-crates/velokit-dsp/      Rust validator, MIDI parser, onset DSP, WASM
+crates/velokit-core/     Rust domain core: validation, timing, storage, MIDI, auto-chart
+crates/velokit-dsp/      Thin WASM boundary: JSON-envelope exports, storage adapter
+tools/parity/            esbuild oracle harness + generated parity fixtures
 docs/                    architecture, chart-format-v1, troubleshooting
 .github/workflows/       Web + Rust + WASM checks`;
 
@@ -155,14 +157,14 @@ pnpm dev                # http://localhost:3000
 pnpm build              # worklets + Next.js build
 pnpm --filter @velokit/desktop dist   # Windows setup + portable exe
 pnpm -r test            # schema, web, desktop tests
-pnpm wasm:build         # optional Rust DSP -> WASM
+pnpm wasm:build         # optional Rust core + DSP -> WASM
 cargo test --workspace`;
 
 const REPO_FACTS = [
-  ["56", "TypeScript unit tests"],
-  ["19", "Rust DSP tests"],
+  ["121", "TypeScript tests"],
+  ["57", "Rust tests"],
   ["7", "Desktop shell unit tests"],
-  ["12", "Playwright browser checks"],
+  ["20", "Playwright browser checks"],
 ] as const;
 
 function HeroHighway() {
@@ -296,7 +298,7 @@ export default function LandingPage() {
       <div className="lp-wrap">
         <div className="lp-rail">
           <span>VeloKit — open-source drum practice studio</span>
-          <span>Next.js 16 · Rust DSP · Web Audio · Web MIDI</span>
+          <span>Next.js 16 · Rust core · WASM · Web Audio · Web MIDI</span>
         </div>
 
         <section className="hero" aria-labelledby="hero-title">
@@ -533,7 +535,7 @@ export default function LandingPage() {
             <h2 id="architecture-title">Built like an instrument, not a toy</h2>
             <p>
               VeloKit is a pnpm + Turborepo monorepo: a shared Zod chart contract, a clippy-clean
-              Rust DSP crate and a Next.js client whose hot paths never touch React.
+              Rust core crate, a thin WebAssembly boundary and a Next.js client whose hot paths never touch React.
             </p>
           </div>
           <div className="arch-grid">

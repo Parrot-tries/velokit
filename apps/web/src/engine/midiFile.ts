@@ -250,7 +250,7 @@ function slugify(title: string): string {
 
 /**
  * Pure TypeScript SMF 0/1 reader used by the web client for local MIDI uploads. It mirrors
- * the Rust `velokit-dsp` parser so uploads work even when the optional WASM bundle has not
+ * the Rust `velokit-core` parser so uploads work even when the optional WASM bundle has not
  * been built. Only channel-10 percussion mapped by the Chart v1 GM defaults is imported.
  */
 export function parseMidiFile(input: Uint8Array | ArrayBuffer, rawTitle: string): VeloKitChart {

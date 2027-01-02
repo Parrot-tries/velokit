@@ -590,7 +590,7 @@ function runFallbackAnalysis(
     return level * level * (bandBins[band] ?? 1);
   };
 
-  // Percussion gate, identical in behaviour to crates/velokit-dsp/src/onset.rs:
+  // Percussion gate, identical in behaviour to crates/velokit-core/src/auto_chart.rs:
   // a broadband, noise-like attack that stays noise-like 50 ms later and keeps more
   // high-band than mid-band energy 40 ms later. Tonal instruments fail those checks.
   // A click-less isolated kick passes through a low-band fast-decay branch instead.
