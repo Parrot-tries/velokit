@@ -1,2 +1,8 @@
 # Generated parity fixtures are data, not hand-written source.
 tools/parity/fixtures/* linguist-generated=true
+
+# The domain implementation lives in crates/velokit-core (Rust). The TypeScript
+# and TSX files are the Next.js UI, browser audio shell and parity oracle, so
+# GitHub language stats should report the Rust core rather than the front end.
+*.ts linguist-detectable=false
+*.tsx linguist-detectable=false
